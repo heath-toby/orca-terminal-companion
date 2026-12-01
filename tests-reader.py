@@ -53,9 +53,25 @@ def run(r, chunks):
 
 check("a line of output is read",
       run(reader(), [("hello\n", 0.0)]), ["hello"])
-check("fragments of one line are joined before speaking",
-      run(reader(), [("hel", 0.0)]) + run(reader(), [("hello world\n", 0.0)]),
-      ["hel", "hello world"])
+# A flush fires on a timer, so it routinely lands mid-line. Replaying real
+# captured output through the first version produced "###### ] 55%" and
+# "... +4 lines (5" -- both halves of lines whose remainder arrived in the
+# next insertion. An unterminated line is therefore held back.
+check("an unterminated fragment is held back, not spoken",
+      run(reader(), [("hel", 0.0)]), [])
+check("and is spoken once the rest of the line arrives",
+      run(reader(), [("hel", 0.0), ("lo world\n", 0.1)]), ["hello world"])
+check("complete lines are spoken while a fragment waits",
+      run(reader(), [("one\ntwo\nthr", 0.0)]), ["one", "two"])
+check("the fragment then joins what follows it",
+      run(reader(), [("one\ntwo\nthr", 0.0), ("ee\n", 0.1)]),
+      ["one", "two", "three"])
+check("a fragment that never completes is spoken after the grace period",
+      run(reader(partial_grace=1.0), [("prompt-with-no-newline", 0.0),
+                                      ("", 2.0)]),
+      ["prompt-with-no-newline"])
+check("and is not spoken before the grace period is up",
+      run(reader(partial_grace=5.0), [("waiting", 0.0), ("", 1.0)]), [])
 check("several lines are read in order",
       run(reader(), [("one\ntwo\nthree\n", 0.0)]), ["one", "two", "three"])
 check("blank output says nothing",
@@ -138,6 +154,39 @@ q2 = reader()
 q2.add("buffered but not yet spoken\n")
 q2.arm_quiet()
 check("arming drops what was already buffered", q2.flush(1.0), [])
+
+
+# --- repaint suppression ----------------------------------------------------
+# Measured, not supposed. Registering an AT-SPI listener on a live terminal
+# and classifying every insertion showed all of them as UNKNOWN -- including
+# ones whose text had already been sent moments earlier, because VTE re-emits
+# a screenful when the terminal scrolls. Orca's reason cannot tell those from
+# new output, so identical text arriving again within a short window is the
+# only signal there is.
+
+check("the same line arriving again at once is not read twice",
+      run(reader(), [("hello\n", 0.0), ("hello\n", 0.2)]), ["hello"])
+check("a screenful re-sent on scroll is not read twice",
+      run(reader(), [("one\ntwo\nthree\n", 0.0), ("two\nthree\nfour\n", 0.3)]),
+      ["one", "two", "three", "four"])
+check("the same line again after the window IS read, output can repeat",
+      run(reader(repeat_window=1.0),
+          [("tick\n", 0.0), ("tick\n", 5.0)]), ["tick", "tick"])
+check("suppression can be switched off entirely",
+      run(reader(repeat_window=0.0), [("hello\n", 0.0), ("hello\n", 0.1)]),
+      ["hello", "hello"])
+check("two different lines are both read",
+      run(reader(), [("alpha\n", 0.0), ("beta\n", 0.1)]), ["alpha", "beta"])
+check("duplicates within one flush are collapsed too",
+      run(reader(), [("same\nsame\nsame\n", 0.0)]), ["same"])
+check("a reset clears the memory of what was read",
+      (lambda r: (run(r, [("x\n", 0.0)]), r.reset(),
+                  run(r, [("x\n", 0.1)]))[-1])(reader()), ["x"])
+check("a prompt repeating does not trip the suppression into silence",
+      run(reader(), [("[Toby@gpd]$ make\n", 0.0), ("out\n", 0.1),
+                     ("[Toby@gpd]$\n", 0.2), ("[Toby@gpd]$ make\n", 0.3),
+                     ("out\n", 0.4), ("[Toby@gpd]$\n", 0.5)]),
+      ["out", "make finished", "make finished"])
 
 
 # --- housekeeping -----------------------------------------------------------

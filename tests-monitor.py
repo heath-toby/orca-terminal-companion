@@ -129,6 +129,52 @@ m.reset()
 check("a reset forgets the bar", m.is_progress_line("72%"), False)
 
 
+# --- two bars at once -------------------------------------------------------
+# A real screen often has two things that look like progress: the build's bar
+# and the terminal application's own elapsed-time counter. With a single
+# last-seen slot they overwrite each other, neither sees its own redraw, and
+# the announcements interleave in the wrong order. Replaying a real build
+# inside a full-screen program produced "45 percent, 20 percent, 45 percent".
+
+def interleaved():
+    m = ProgressMonitor(announce_interval=0.0, announce_delta=1.0)
+    out = []
+    # Two shapes that are both really detected: a drawn bar, and a
+    # percentage with its own distinct prefix. ("3s of 60s" is NOT
+    # progress -- the "s" breaks the fraction pattern -- which is how the
+    # first version of this row came to expect an announcement that could
+    # never happen.)
+    for line, when in [
+        ("[##        ] 20%", 0.0),
+        ("downloading 5%", 0.1),
+        ("[####      ] 40%", 0.2),
+        ("downloading 30%", 0.3),
+        ("[######    ] 60%", 0.4),
+    ]:
+        got = m.feed(line, when)
+        if got is not None:
+            out.append(got)
+    return out
+
+
+check("two interleaved bars each advance in their own order",
+      interleaved(), ["40 percent", "30 percent", "60 percent"])
+
+m = ProgressMonitor(announce_interval=0.0, announce_delta=1.0)
+m.feed("[##        ] 20%", 0.0)
+m.feed("[####      ] 40%", 0.1)
+check("the build bar is recognised as a bar",
+      m.is_progress_line("[#####     ] 50%"), True)
+check("an unrelated shape is not that bar",
+      m.is_progress_line("compiling foo.c"), False)
+
+flood = ProgressMonitor(announce_interval=0.0, announce_delta=0.0)
+for i in range(200):
+    flood.feed(f"item {i} is 50% done and unique {i}", float(i))
+check("tracking does not grow without bound",
+      len(flood._seen) <= 16, True)
+
+
 # --- spinners ---------------------------------------------------------------
 
 check("a spinner cycling announces that work is happening",

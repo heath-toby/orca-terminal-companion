@@ -29,8 +29,19 @@ from dataclasses import dataclass, field
 
 from .progress import FILLED, EMPTY, Progress, announcement, detect
 
-#: Characters replaced when reducing a line to its shape.
-_VARIABLE = re.compile(r"[\d]+|[" + re.escape(FILLED + EMPTY) + r"]{2,}")
+#: Characters replaced when reducing a line to its shape: digits, runs of
+#: bar characters, and runs of whitespace.
+#:
+#: Whitespace matters and is easy to miss. A bracketed bar pads its unfilled
+#: part with spaces -- "[##        ] 10%" then "[#####     ] 25%" -- and
+#: space is deliberately *not* in EMPTY, because a free-standing run of
+#: spaces is not a bar. Without collapsing whitespace here, those two frames
+#: have different shapes, the redraw is never recognised, and every frame of
+#: every bar gets read out as text. Found by replaying a real captured bar
+#: through the reader.
+_VARIABLE = re.compile(
+    r"[\d]+|[" + re.escape(FILLED + EMPTY) + r"]{2,}|\s{2,}"
+)
 
 #: Default seconds within which a redraw must arrive to count as one. A bar
 #: that updates less often than this is, for a reader's purposes, just
@@ -40,6 +51,9 @@ DEFAULT_REDRAW_WINDOW = 4.0
 DEFAULT_ANNOUNCE_INTERVAL = 2.0
 #: Default minimum change, in percentage points, worth interrupting for.
 DEFAULT_ANNOUNCE_DELTA = 5.0
+
+#: How many distinct progress shapes to remember at once.
+_MAX_TRACKED_SHAPES = 16
 
 
 def shape_of(line: str) -> str:
@@ -77,20 +91,27 @@ class ProgressMonitor:
     redraw_window: float = DEFAULT_REDRAW_WINDOW
     announce_interval: float = DEFAULT_ANNOUNCE_INTERVAL
     announce_delta: float = DEFAULT_ANNOUNCE_DELTA
-    _last_seen: _Seen | None = field(default=None, repr=False)
+    #: The last sighting **per shape**, not one global last sighting. A
+    #: screen often has two things that look like progress at once -- a
+    #: build's bar and the terminal application's own elapsed-time counter
+    #: -- and with a single slot they overwrite each other, so neither ever
+    #: sees its own redraw and the announcements come out in the wrong
+    #: order. Replaying a real build inside a full-screen program produced
+    #: "45 percent, 20 percent, 45 percent" before this was a dict.
+    _seen: dict = field(default_factory=dict, repr=False)
     #: None until the first announcement. Zero would mean "announced at
     #: time zero", which throttles the very first announcement away.
     _last_announced: float | None = field(default=None, repr=False)
-    _last_announced_fraction: float | None = field(default=None, repr=False)
-    _confirmed_shape: str | None = field(default=None, repr=False)
+    _announced_fraction: dict = field(default_factory=dict, repr=False)
+    _confirmed: set = field(default_factory=set, repr=False)
 
     def reset(self) -> None:
         """Forget everything -- for a new terminal or a finished command."""
 
-        self._last_seen = None
+        self._seen.clear()
         self._last_announced = None
-        self._last_announced_fraction = None
-        self._confirmed_shape = None
+        self._announced_fraction.clear()
+        self._confirmed.clear()
 
     def is_progress_line(self, line: str) -> bool:
         """Whether this line belongs to a bar we have already confirmed.
@@ -99,7 +120,11 @@ class ProgressMonitor:
         redrawing bar, its every repaint must not be read out as text.
         """
 
-        return self._confirmed_shape is not None and shape_of(line) == self._confirmed_shape
+        if not self._confirmed:
+            return False
+        found = detect(line)
+        shape = _SPINNER_SHAPE if (found and found.kind == "spinner") else shape_of(line)
+        return shape in self._confirmed
 
     def feed(self, line: str, now: float) -> str | None:
         """What to announce for ``line``, or None to stay quiet.
@@ -120,10 +145,17 @@ class ProgressMonitor:
             shape = shape_of(line)
             value = found.fraction
 
-        previous = self._last_seen
-        self._last_seen = _Seen(shape, value, found.fraction, now)
+        previous = self._seen.get(shape)
+        self._seen[shape] = _Seen(shape, value, found.fraction, now)
+        if len(self._seen) > _MAX_TRACKED_SHAPES:
+            # Keep the newest; a screen cannot have many live bars, and an
+            # unbounded dict would grow with every distinct line of output.
+            for stale in sorted(self._seen, key=lambda s: self._seen[s].when)[
+                : len(self._seen) - _MAX_TRACKED_SHAPES
+            ]:
+                del self._seen[stale]
 
-        if previous is None or previous.shape != shape:
+        if previous is None:
             # First sighting of this shape. It may be a bar; it may be a row
             # of a table. Nothing is said until it redraws.
             return None
@@ -133,10 +165,10 @@ class ProgressMonitor:
             # Redrawn unchanged: a repaint, not progress.
             return None
 
-        self._confirmed_shape = shape
-        return self._announce(found, now)
+        self._confirmed.add(shape)
+        return self._announce(found, shape, now)
 
-    def _announce(self, found: Progress, now: float) -> str | None:
+    def _announce(self, found: Progress, shape: str, now: float) -> str | None:
         """The announcement for a confirmed bar, if it is due."""
 
         if (
@@ -144,12 +176,13 @@ class ProgressMonitor:
             and now - self._last_announced < self.announce_interval
         ):
             return None
-        if found.fraction is not None and self._last_announced_fraction is not None:
-            moved = abs(found.fraction - self._last_announced_fraction) * 100
+        previous_fraction = self._announced_fraction.get(shape)
+        if found.fraction is not None and previous_fraction is not None:
+            moved = abs(found.fraction - previous_fraction) * 100
             # Always let the end through: finishing is worth hearing even
             # when the last step was a small one.
             if moved < self.announce_delta and found.fraction < 1.0:
                 return None
         self._last_announced = now
-        self._last_announced_fraction = found.fraction
+        self._announced_fraction[shape] = found.fraction
         return announcement(found)

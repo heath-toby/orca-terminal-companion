@@ -123,11 +123,31 @@ class TerminalWatcher:
     # --- the quiet key ---
 
     def arm_quiet(self) -> None:
-        """Go quiet until the next keypress."""
+        """Go quiet until the next keypress, and stop talking now.
+
+        Interrupting matters as much as the flag does. Output is spoken
+        with ``speak_message``, which *queues* rather than interrupts, so a
+        terminal that has dumped a few screenfuls has a backlog waiting.
+        Setting the flag alone would stop new output being added while the
+        reader went on listening to the old -- which is not what anyone
+        means by "be quiet".
+        """
 
         self._quiet_armed_at = time.time()
         self._reader.arm_quiet()
+        self._interrupt()
         log.debug("quiet until next keypress")
+
+    @staticmethod
+    def _interrupt() -> None:
+        """Stop whatever is being spoken right now."""
+
+        try:
+            from orca import presentation_manager
+
+            presentation_manager.get_manager().interrupt_presentation()
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"interrupt failed: {type(error).__name__}: {error}")
 
     def _keypress_since_quiet(self) -> bool:
         """Whether a key has been pressed since quiet was armed.
@@ -164,7 +184,7 @@ class TerminalWatcher:
             if self._reader.quiet and self._keypress_since_quiet():
                 self._reader.disarm_quiet()
                 log.debug("resumed after keypress")
-            self._reader.add(text)
+            self._reader.add(text, getattr(event, "detail1", None))
             self._schedule_flush()
         except Exception as error:  # pylint: disable=broad-exception-caught
             # An exception here would fire on every character of output.

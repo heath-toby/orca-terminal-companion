@@ -106,6 +106,8 @@ class TerminalCompanion(Extension):
          DEFAULT_ANNOUNCE_DELTA, Kind.FLOAT),
         ("redraw_window", "Seconds within which a redraw counts as a bar",
          DEFAULT_REDRAW_WINDOW, Kind.FLOAT),
+        ("repeat_window", "Seconds within which a repeated line is a repaint",
+         2.0, Kind.FLOAT),
         ("prompt_patterns", "Extra prompt patterns (regular expressions)", [],
          Kind.STRING_LIST),
         ("debug", "Log diagnostics to terminal-companion/debug.log", False, Kind.BOOLEAN),
@@ -153,6 +155,7 @@ class TerminalCompanion(Extension):
             max_characters=max(80, int(self.setting("max_characters"))),
             prompt_patterns=tuple(self.setting("prompt_patterns") or ()),
             allow_bare_sigil=bool(self.setting("allow_bare_sigil")),
+            repeat_window=max(0.0, float(self.setting("repeat_window"))),
         )
 
     def _refresh(self) -> None:

@@ -97,6 +97,9 @@ check("the presentation manager has speak_message",
       instance_has("orca.presentation_manager", "get_manager", "speak_message"), True)
 check("the presentation manager has present_message",
       instance_has("orca.presentation_manager", "get_manager", "present_message"), True)
+check("the presentation manager has interrupt_presentation",
+      instance_has("orca.presentation_manager", "get_manager",
+                   "interrupt_presentation"), True)
 
 
 # --- the rest of the surface Polyglot patches or reads ---------------------
