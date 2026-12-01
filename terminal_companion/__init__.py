@@ -1,0 +1,312 @@
+"""Terminal Companion for Orca.
+
+Brings to a graphical terminal the things a TTY screen reader like Fenrir
+does and Orca does not: reading new output as it arrives, going quiet on
+demand, announcing progress bars that were drawn in text, telling you when
+a command has finished, and watching a chosen part of the screen.
+
+Why any of this is needed: Orca receives a terminal's output and decides
+not to speak it. In ``scripts/default.py`` an insertion is spoken only when
+a cause can be attributed to it, and output from a running command has no
+cause -- "DEFAULT: Not speaking inserted string due to lack of cause". The
+repaints Orca *does* present (arrowing through history, paging in a pager)
+are left to it; this add-on speaks the rest.
+
+Orca 52 user extension. Install to $XDG_DATA_HOME/orca/extensions/ and
+approve with ``orca --approve-extension terminal_companion``; Orca re-checks
+the hash of every file in the package on each start, so re-approve after
+editing. The debug log lives outside the package for exactly that reason --
+see ``log.DIRECTORY``.
+
+Copyright (C) Toby Heath and contributors.
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY, without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+Public License for more details. You should have received a copy of it
+along with this program; if not, see <https://www.gnu.org/licenses/>.
+"""
+
+__version__ = "1.0.0"
+
+from typing import Any
+
+from orca import gsettings_registry
+from orca.extension import Extension
+from orca.extension_preferences import ExtensionPreference, ExtensionPreferenceKind as Kind
+
+from . import log
+from .monitor import (
+    DEFAULT_ANNOUNCE_DELTA,
+    DEFAULT_ANNOUNCE_INTERVAL,
+    DEFAULT_REDRAW_WINDOW,
+    ProgressMonitor,
+)
+from .output import DEFAULT_MAX_CHARACTERS
+from .reader import Reader, ReaderSettings
+from .regions import Region, RegionSet
+from .watcher import TerminalWatcher
+
+_NAMESPACE = gsettings_registry.GSettingsRegistry.sanitize_gsettings_path(
+    "terminal_companion"
+)
+
+
+class _LiveSettings:
+    """The settings the watcher and reader read, refreshed from dconf.
+
+    A plain object rather than the extension itself, so the pure modules
+    never import Orca.
+    """
+
+    def __init__(self, extension: "TerminalCompanion") -> None:
+        self._extension = extension
+
+    def __getattr__(self, name: str) -> Any:
+        value = self._extension.setting(name)
+        if value is None:
+            # Raise rather than return None, so that the watcher's
+            # getattr(settings, "flush_ms", 150) falls back to its own
+            # default. Returning None would make every such default
+            # unreachable and quietly disable the check it guards.
+            raise AttributeError(name)
+        return value
+
+
+class TerminalCompanion(Extension):
+    """Reads a terminal the way a console screen reader would."""
+
+    NAME = "Terminal Companion"
+    DESCRIPTION = (
+        "Reads new terminal output as it arrives, announces progress bars drawn in "
+        "text, says when a command has finished, and can watch part of the screen."
+    )
+    VERSION = "1.0.0"  # keep in sync with __version__; read by AST, must be a literal
+    AUTHOR = "Toby Heath"
+    WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
+    GROUP_LABEL = "Terminal Companion"
+
+    #: Defaults, and the order they appear in Orca's preferences dialog.
+    _PREFERENCES: tuple[tuple[str, str, Any, Any], ...] = (
+        ("autoread", "Read new terminal output as it arrives", True, Kind.BOOLEAN),
+        ("focused_only", "Only read the terminal that has focus", True, Kind.BOOLEAN),
+        ("speak_progress", "Announce progress bars drawn in text", True, Kind.BOOLEAN),
+        ("announce_finished", "Say when a command has finished", True, Kind.BOOLEAN),
+        ("collapse_repeats", "Shorten runs of a repeated character", True, Kind.BOOLEAN),
+        ("allow_bare_sigil", "Treat a bare $ or # as a prompt", False, Kind.BOOLEAN),
+        ("flush_ms", "Wait this many milliseconds before reading", 150, Kind.INTEGER),
+        ("max_characters", "Summarise output longer than this", DEFAULT_MAX_CHARACTERS,
+         Kind.INTEGER),
+        ("announce_interval", "Seconds between progress announcements",
+         DEFAULT_ANNOUNCE_INTERVAL, Kind.FLOAT),
+        ("announce_delta", "Percentage points of change worth announcing",
+         DEFAULT_ANNOUNCE_DELTA, Kind.FLOAT),
+        ("redraw_window", "Seconds within which a redraw counts as a bar",
+         DEFAULT_REDRAW_WINDOW, Kind.FLOAT),
+        ("prompt_patterns", "Extra prompt patterns (regular expressions)", [],
+         Kind.STRING_LIST),
+        ("debug", "Log diagnostics to terminal-companion/debug.log", False, Kind.BOOLEAN),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._reader: Reader | None = None
+        self._watcher: TerminalWatcher | None = None
+        self._regions = RegionSet()
+
+    # --- settings ---
+
+    def setting(self, name: str) -> Any:
+        """One preference's live value, or its default."""
+
+        for key, _label, default, _kind in self._PREFERENCES:
+            if key == name:
+                try:
+                    value = self.settings.get(key, default)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    return default
+                return default if value is None else value
+        return None
+
+    def get_preferences(self) -> list[ExtensionPreference]:
+        """Orca's generated dialog renders all of these kinds well.
+
+        Unlike Clock, this add-on has nothing to preview or test, so there
+        is no reason to hand-write a dialog: every setting here is a
+        boolean, a number or a list of strings.
+        """
+
+        return [
+            ExtensionPreference(key=key, label=label, default=default, kind=kind)
+            for key, label, default, kind in self._PREFERENCES
+        ]
+
+    def _reader_settings(self) -> ReaderSettings:
+        return ReaderSettings(
+            autoread=bool(self.setting("autoread")),
+            speak_progress=bool(self.setting("speak_progress")),
+            announce_finished=bool(self.setting("announce_finished")),
+            collapse_repeats=bool(self.setting("collapse_repeats")),
+            max_characters=max(80, int(self.setting("max_characters"))),
+            prompt_patterns=tuple(self.setting("prompt_patterns") or ()),
+            allow_bare_sigil=bool(self.setting("allow_bare_sigil")),
+        )
+
+    def _refresh(self) -> None:
+        """Push current settings into the reader and its monitor."""
+
+        if self._reader is None:
+            return
+        self._reader.settings = self._reader_settings()
+        self._reader.monitor.redraw_window = float(self.setting("redraw_window"))
+        self._reader.monitor.announce_interval = float(self.setting("announce_interval"))
+        self._reader.monitor.announce_delta = float(self.setting("announce_delta"))
+
+    # --- lifecycle ---
+
+    def on_ready(self) -> None:
+        """Start watching once Orca is up."""
+
+        self._start()
+
+    def on_enabled(self) -> None:
+        self._start()
+
+    def on_disabled(self) -> None:
+        self._stop()
+
+    def on_shutdown(self) -> None:
+        # Deliberately minimal: orca --replace SIGKILLs the outgoing
+        # instance, so on_shutdown may never run and nothing may depend on
+        # it for correctness.
+        self._stop()
+
+    def _start(self) -> None:
+        if self._watcher is not None and self._watcher.installed:
+            self._refresh()
+            return
+        self._reader = Reader(
+            settings=self._reader_settings(),
+            monitor=ProgressMonitor(
+                redraw_window=float(self.setting("redraw_window")),
+                announce_interval=float(self.setting("announce_interval")),
+                announce_delta=float(self.setting("announce_delta")),
+            ),
+        )
+        self._watcher = TerminalWatcher(self._reader, _LiveSettings(self))
+        self._watcher.set_regions(self._regions)
+        if self._watcher.install():
+            log.debug(f"terminal companion {self.VERSION} started")
+
+    def _stop(self) -> None:
+        if self._watcher is not None:
+            self._watcher.uninstall()
+        self._watcher = None
+        self._reader = None
+        log.close()
+
+    # --- commands ---
+
+    def _get_commands(self) -> list:
+        """This extension's keyboard commands.
+
+        The one hook Orca does not wrap in a try/except, so it must not be
+        able to raise: everything it touches is a literal or an import.
+        """
+
+        from orca import command_manager, keybindings
+
+        def binding(key: str):
+            return keybindings.KeyBinding(key, keybindings.ORCA_CTRL_MODIFIER_MASK)
+
+        def command(name: str, key: str, description: str, function):
+            return command_manager.KeyboardCommand(
+                name=name,
+                function=function,
+                group_label=self.GROUP_LABEL,
+                description=description,
+                desktop_keybinding=binding(key),
+                laptop_keybinding=binding(key),
+            )
+
+        # Orca itself binds Orca+Ctrl with j, k, l, m, o, s, u, the arrows,
+        # Return, space and bracketright; Toby's other add-ons hold a, c
+        # and i. These five were checked free against all of that -- a
+        # clash would silently shadow one of Orca's own commands.
+        return [
+            command("terminalCompanionToggleAutoread", "r",
+                    "Toggle reading new terminal output", self._toggle_autoread),
+            command("terminalCompanionQuiet", "q",
+                    "Be quiet until the next keypress", self._quiet),
+            command("terminalCompanionWatchLine", "w",
+                    "Watch the terminal's last line for changes", self._watch_last_line),
+            command("terminalCompanionListRegions", "e",
+                    "List the watched regions", self._list_regions),
+            command("terminalCompanionClearRegions", "t",
+                    "Stop watching every region", self._clear_regions),
+        ]
+
+    # --- what the commands do ---
+
+    @staticmethod
+    def _say(message: str) -> None:
+        from orca import presentation_manager
+
+        presentation_manager.get_manager().present_message(message)
+
+    def _toggle_autoread(self, _script=None, _event=None) -> bool:
+        wanted = not bool(self.setting("autoread"))
+        self.settings.set("autoread", wanted)
+        self._refresh()
+        self._say("Terminal autoread on" if wanted else "Terminal autoread off")
+        return True
+
+    def _quiet(self, _script=None, _event=None) -> bool:
+        if self._watcher is None:
+            self._say("Terminal Companion is not running")
+            return True
+        self._watcher.arm_quiet()
+        self._say("Quiet until you press a key")
+        return True
+
+    def _watch_last_line(self, _script=None, _event=None) -> bool:
+        """Watch the focused terminal's last line -- usually its status line."""
+
+        from orca import focus_manager
+        from orca.ax_object import AXObject
+        from orca.ax_text import AXText
+
+        try:
+            import gi
+
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi
+
+            obj = focus_manager.get_manager().get_locus_of_focus()
+            if obj is None or AXObject.get_role(obj) != Atspi.Role.TERMINAL:
+                self._say("Not in a terminal")
+                return True
+            lines = (AXText.get_all_text(obj) or "").split("\n")
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"_watch_last_line: {type(error).__name__}: {error}")
+            self._say("Could not read the terminal")
+            return True
+
+        name = f"line {len(lines)}"
+        self._regions.add(Region(name, len(lines) - 1, -1), lines)
+        self._say(f"Watching {name}")
+        return True
+
+    def _list_regions(self, _script=None, _event=None) -> bool:
+        described = self._regions.describe_all()
+        self._say("; ".join(described) if described else "No regions are being watched")
+        return True
+
+    def _clear_regions(self, _script=None, _event=None) -> bool:
+        count = len(self._regions.names())
+        self._regions.clear()
+        self._say(f"Stopped watching {count} region{'' if count == 1 else 's'}")
+        return True
