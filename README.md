@@ -116,6 +116,45 @@ Speech goes through `speak_message`, not `present_message`: the latter also
 flashes the text in braille, and flashing every chunk of build output would
 destroy the braille line you are reading.
 
+### Why offsets, not just text
+
+A terminal is a **grid, not a stream**. Consecutive insertions are not
+consecutive text: a full-screen program writes wherever it pleases. A
+flush fires on a timer, so it routinely lands mid-line and the remainder
+of that line arrives in the next insertion — but only sometimes. Joining
+blindly produced `... +4 lines (5######     ] 55%`, the tail of a status
+line welded to the middle of a progress bar. So each insertion's offset is
+recorded, and a held-back fragment is joined only to an insertion that
+genuinely continues it. Where the offsets disagree the fragment is
+dropped: that loses a partial line but never invents a sentence.
+
+### Repaints
+
+A terminal re-sends text it has already sent, when it scrolls or when a
+full-screen program redraws, and Orca classifies those insertions as
+`UNKNOWN` exactly like genuinely new output — so the event reason cannot
+tell them apart. Identical text arriving again within `repeat_window`
+seconds is therefore treated as a repaint.
+
+That guard covers progress bars as well as prose: without it, re-sent
+frames walk the percentage backwards, and a real build announced "45
+percent, 20 percent, 45 percent". Prompts are exempt, because a prompt is
+*meant* to recur. And suppression stops a line being **presented** without
+stopping state being **tracked** — the prompt tracker still needs to know
+that output happened, or the second of two identical commands loses its
+"finished".
+
+## Known limits
+
+1. **A full-screen program is noisy.** This reads what the terminal says,
+   and in a TUI that includes its own status line, spinners and timers.
+   Autoread suits a shell session; `Orca+Ctrl+Q` exists for the rest.
+2. **A bar is read as text until it is confirmed.** The first sighting
+   cannot be told from a line of `df` output, so one or two frames are
+   read before the redraw check kicks in.
+3. **Two progress shapes are tracked separately**, up to sixteen. More
+   than that and the oldest are forgotten.
+
 ## What it does not do
 
 1. Braille output of its own. The braille line follows Orca as usual.
