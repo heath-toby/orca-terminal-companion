@@ -24,11 +24,30 @@ PATH = os.path.join(DIRECTORY, "debug.log")
 #: Roll at this size, keeping one previous file.
 MAX_BYTES = 2 * 1024 * 1024
 
-ENABLED = os.environ.get("ORCA_TERMINAL_COMPANION_DEBUG", "").lower() in (
+#: True when the environment asked for logging. Read once at import.
+FROM_ENVIRONMENT = os.environ.get("ORCA_TERMINAL_COMPANION_DEBUG", "").lower() in (
     "1",
     "true",
     "yes",
 )
+
+#: True when the extension's own `debug` preference asks for it. Separate
+#: from the environment so that ticking the box in Orca Preferences works
+#: without a restart -- an env var read at import cannot.
+_from_preference = False
+
+
+def set_enabled(enabled: bool) -> None:
+    """Switch logging on or off from the extension's preference."""
+
+    global _from_preference
+    _from_preference = bool(enabled)
+
+
+def enabled() -> bool:
+    """Whether anything would be written."""
+
+    return FROM_ENVIRONMENT or _from_preference
 
 _handle = None
 
@@ -58,7 +77,7 @@ def _open():
 def debug(message: str) -> None:
     """Append one stamped line, if logging was asked for."""
 
-    if not ENABLED:
+    if not enabled():
         return
     handle = _open()
     if handle is None:

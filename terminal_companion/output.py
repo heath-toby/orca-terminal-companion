@@ -58,6 +58,12 @@ def apply_overwrites(line: str) -> str:
     them here means the rest of the module only ever sees final text.
     """
 
+    # A CRLF line arrives here as "text\r", because to_lines splits on \n
+    # first. Without dropping that one trailing carriage return, the \r
+    # clears the whole line and every CRLF-terminated line is silently
+    # discarded -- to_lines("hello\r\nworld\r\n") returned [].
+    if line.endswith("\r"):
+        line = line[:-1]
     out: list[str] = []
     for char in line:
         if char == "\r":

@@ -159,8 +159,9 @@ class TerminalCompanion(Extension):
         )
 
     def _refresh(self) -> None:
-        """Push current settings into the reader and its monitor."""
+        """Push current settings into the reader, its monitor and the log."""
 
+        log.set_enabled(bool(self.setting("debug")))
         if self._reader is None:
             return
         self._reader.settings = self._reader_settings()
@@ -199,8 +200,17 @@ class TerminalCompanion(Extension):
                 announce_delta=float(self.setting("announce_delta")),
             ),
         )
-        self._watcher = TerminalWatcher(self._reader, _LiveSettings(self))
+        # A *callable*, not the object. TerminalWatcher's contract is
+        # settings_source() -- it calls it to get fresh settings on every
+        # event. Passing the object itself raised TypeError on the first
+        # insertion ("_LiveSettings is not callable"; implicit
+        # special-method lookup bypasses __getattr__), the watcher's broad
+        # except swallowed it, and nothing was ever read: autoread,
+        # progress, finished and regions were all dead on a real install.
+        live = _LiveSettings(self)
+        self._watcher = TerminalWatcher(self._reader, lambda: live)
         self._watcher.set_regions(self._regions)
+        log.set_enabled(bool(self.setting("debug")))
         if self._watcher.install():
             log.debug(f"terminal companion {self.VERSION} started")
 
@@ -293,6 +303,15 @@ class TerminalCompanion(Extension):
                 self._say("Not in a terminal")
                 return True
             lines = (AXText.get_all_text(obj) or "").split("\n")
+            # A terminal's accessible text usually ends in a newline, which
+            # leaves a phantom empty last line. Watching it means watching
+            # nothing: extract returns "" every time, the region never
+            # reports, and it is announced one line lower than it is.
+            while lines and not lines[-1].strip():
+                lines.pop()
+            if not lines:
+                self._say("The terminal is empty")
+                return True
         except Exception as error:  # pylint: disable=broad-exception-caught
             log.debug(f"_watch_last_line: {type(error).__name__}: {error}")
             self._say("Could not read the terminal")

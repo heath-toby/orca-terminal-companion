@@ -145,7 +145,10 @@ class TerminalWatcher:
         try:
             from orca import presentation_manager
 
-            presentation_manager.get_manager().interrupt_presentation()
+            # kill_flash=False: this module goes out of its way not to
+            # disturb braille (hence speak_message rather than
+            # present_message), and dismissing the flash would undo that.
+            presentation_manager.get_manager().interrupt_presentation(kill_flash=False)
         except Exception as error:  # pylint: disable=broad-exception-caught
             log.debug(f"interrupt failed: {type(error).__name__}: {error}")
 
@@ -157,15 +160,21 @@ class TerminalWatcher:
         that grabs keys is a good way to break typing.
         """
 
+        # last_event_was_keyboard rather than get_last_input_event: the
+        # latter is wrapped in Orca's _ensure_allowed_call, which raises
+        # PermissionError unless the calling file is inside Orca's own
+        # package. A user extension is not, so that call always failed --
+        # and the except below returned True, disarming quiet on the first
+        # insertion after arming. This one carries no such guard.
         try:
             from orca import input_event_manager
 
-            event = input_event_manager.get_manager().get_last_input_event()
-            if event is None:
-                return False
-            return getattr(event, "time", 0.0) > self._quiet_armed_at
+            elapsed = max(0.0, time.time() - self._quiet_armed_at)
+            return input_event_manager.get_manager().last_event_was_keyboard(
+                within=elapsed
+            )
         except Exception as error:  # pylint: disable=broad-exception-caught
-            log.debug(f"last input event unreadable: {type(error).__name__}: {error}")
+            log.debug(f"keyboard check failed: {type(error).__name__}: {error}")
             # Fail towards speaking: a reader left permanently silent by a
             # failed check is worse than one that resumes too early.
             return True
@@ -227,16 +236,13 @@ class TerminalWatcher:
         try:
             from orca import input_event_manager
 
-            last = input_event_manager.get_manager().get_last_input_event()
             length = getattr(event, "detail2", 0) or 0
-            if (
-                last is not None
-                and length <= 2
-                and time.time() - getattr(last, "time", 0.0) < ECHO_GRACE_SECONDS
+            if length <= 2 and input_event_manager.get_manager().last_event_was_keyboard(
+                within=ECHO_GRACE_SECONDS
             ):
                 return True
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"echo check failed: {type(error).__name__}: {error}")
         return False
 
     @staticmethod
@@ -291,6 +297,14 @@ class TerminalWatcher:
             for message in self._reader.flush(time.monotonic()):
                 self._speak(message)
             self._check_regions()
+            if self._reader.holding:
+                # An unterminated line is still waiting. Nothing else will
+                # re-arm the timer: a shell writes its prompt without a
+                # newline and the next insertion is typing echo, which is
+                # filtered out, so the prompt would sit in the buffer and
+                # its "finished" would surface inside the next command's
+                # output.
+                self._schedule_flush()
         except Exception as error:  # pylint: disable=broad-exception-caught
             log.debug(f"_flush: {type(error).__name__}: {error}")
         return False

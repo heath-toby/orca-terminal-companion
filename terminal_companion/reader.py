@@ -95,6 +95,20 @@ class Reader:
         return was_armed
 
     @property
+    def holding(self) -> bool:
+        """Whether an unterminated line is waiting for the rest of itself.
+
+        The watcher asks, because its flush timer is one-shot and re-armed
+        only when an insertion arrives. A shell writes its prompt with no
+        trailing newline and the next insertion is typing echo, which is
+        filtered out -- so without this the prompt sits in the buffer and
+        the "finished" it would have produced is spliced into the next
+        command's output instead.
+        """
+
+        return bool(self._buffer)
+
+    @property
     def quiet(self) -> bool:
         """Whether reading is currently suspended until a keypress."""
 

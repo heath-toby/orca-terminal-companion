@@ -33,7 +33,11 @@ DEFAULT_PATTERNS: tuple[str, ...] = (
     # must start with ~ or /: allowing any word before the sigil makes
     # "63% /home" from df a prompt, which resets the command tracker on
     # every line of a disk-usage table.
-    r"^(?:~[\w./~-]*|/[\w./-]*)\s*[$#%>]",
+    # No ">" in this sigil class: with it, an ordinary line containing a
+    # shell redirect -- "/usr/bin/foo > /tmp/out" in a build log or a
+    # catted script -- reads as a prompt, is never spoken, and resets the
+    # command tracker so the genuine "finished" is lost.
+    r"^(?:~[\w./~-]*|/[\w./-]*)\s*[$#%]",
 )
 
 #: Prompt shapes that are real but indistinguishable from ordinary text, so
@@ -111,17 +115,30 @@ def compile_patterns(patterns: tuple[str, ...] | list[str]) -> tuple[re.Pattern[
     return tuple(compiled)
 
 
-def command_text(line: str, allow_bare_sigil: bool = False) -> str:
+def command_text(
+    line: str,
+    allow_bare_sigil: bool = False,
+    extra_patterns: tuple[re.Pattern[str], ...] = (),
+    exact_matches: tuple[str, ...] = (),
+) -> str:
     """What was typed after the prompt on ``line``, or "" if nothing was.
 
     Used to say *which* command finished, which is the difference between
     "finished" and "emerge finished" when several terminals are busy.
     """
 
-    if not looks_like_prompt(line, allow_bare_sigil=allow_bare_sigil):
+    if not looks_like_prompt(
+        line, extra_patterns, exact_matches, allow_bare_sigil
+    ):
         return ""
     stripped = line.strip()
-    for pattern in (_DEFAULTS + (_LOOSE if allow_bare_sigil else ())):
+    # The configured patterns must be scanned too, and first. Without them
+    # a line matched *only* by a user's prompt_patterns yields "", which
+    # PromptTracker then reads as a bare prompt -- reporting "finished" the
+    # moment the command is typed, and never naming it.
+    for pattern in (
+        extra_patterns + _DEFAULTS + (_LOOSE if allow_bare_sigil else ())
+    ):
         match = pattern.match(stripped)
         if match and _FOLLOWED_BY.match(stripped[match.end():]):
             return stripped[match.end():].strip()
@@ -162,7 +179,9 @@ class PromptTracker:
         """
 
         if looks_like_prompt(line, extra_patterns, exact_matches, allow_bare_sigil):
-            command = command_text(line, allow_bare_sigil)
+            command = command_text(
+                line, allow_bare_sigil, extra_patterns, exact_matches
+            )
             if command:
                 # A prompt with a command after it is the *start* of that
                 # command, not the end of it.

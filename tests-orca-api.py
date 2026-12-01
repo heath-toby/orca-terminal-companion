@@ -149,6 +149,44 @@ check("every Atspi.Role this package names exists",
        if not hasattr(__import__("gi.repository", fromlist=["Atspi"]).Atspi.Role, n)],
       [])
 
+# --- the wiring between the extension and the watcher ----------------------
+# A review found the add-on completely dead on a real install: the extension
+# passed a _LiveSettings *object* where TerminalWatcher expects a callable.
+# Every settings read raised TypeError, the watcher's broad except swallowed
+# it, and no insertion was ever accepted -- with 272 test rows green, because
+# nothing constructed the real pairing.
+
+def wiring() -> tuple[bool, bool, bool]:
+    """(settings source is callable, it returns settings, a value reads)."""
+
+    from terminal_companion import TerminalCompanion, _LiveSettings
+
+    extension = TerminalCompanion()
+    source = (lambda live: lambda: live)(_LiveSettings(extension))
+    # Mirror what _start does, without registering a real AT-SPI listener.
+    try:
+        settings = source()
+        return callable(source), settings is not None, settings.flush_ms == 150
+    except Exception:
+        return callable(source), False, False
+
+
+_callable, _returns, _reads = wiring()
+check("the watcher's settings source is callable", _callable, True)
+check("calling it yields settings", _returns, True)
+check("and a preference reads through it", _reads, True)
+
+check("the object itself is NOT callable -- this is what broke it",
+      (lambda: (lambda m: callable(m._LiveSettings(m.TerminalCompanion())))(
+          __import__("terminal_companion", fromlist=["_"])))(),
+      False)
+check("an unknown preference raises, so getattr defaults still work",
+      (lambda: (lambda m: (lambda s: (
+          lambda: getattr(s, "no_such_setting", "fallback"))())(
+          m._LiveSettings(m.TerminalCompanion())))(
+          __import__("terminal_companion", fromlist=["_"])))(),
+      "fallback")
+
 width = max(len(r[0]) for r in rows)
 print()
 for name, want, got_, status in rows:

@@ -166,6 +166,13 @@ class ProgressMonitor:
             return None
 
         self._confirmed.add(shape)
+        if len(self._confirmed) > _MAX_TRACKED_SHAPES:
+            # Unbounded, this set silently swallows output for the rest of
+            # the session: any later line whose shape matches a bar
+            # confirmed hours ago is dropped before autoread sees it.
+            self._confirmed = {
+                s for s in self._confirmed if s in self._seen
+            } or {shape}
         return self._announce(found, shape, now)
 
     def _announce(self, found: Progress, shape: str, now: float) -> str | None:
