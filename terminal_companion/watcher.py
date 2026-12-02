@@ -353,6 +353,15 @@ class TerminalWatcher:
             log.debug(f"terminal text unreadable: {type(error).__name__}: {error}")
             return None
 
+    def speak(self, message: str) -> None:
+        """Say something through the same path as terminal output.
+
+        Public so that the Claude Code reply watcher can use it: one
+        speaker, one voice, and Orca's own settings.
+        """
+
+        self._speak(message)
+
     @staticmethod
     def _speak(message: str) -> None:
         """Say one thing, without touching braille.

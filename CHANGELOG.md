@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.6.0
+
+**Hearing when Claude Code has finished a reply**, via its `Stop` hook.
+
+The hook payload carries `last_assistant_message`, and the documentation
+says to use it rather than reading the transcript — which is written
+asynchronously and whose format is explicitly internal. So no transcript
+parsing, no session-to-terminal mapping, no scrollback.
+
+A command hook cannot speak: it runs without a controlling terminal. So
+`hooks/orca-terminal-companion-stop` drops a payload in the runtime
+directory and the add-on notices it with a Gio file monitor. One speaker,
+one voice, Orca's settings — and `Orca+Ctrl+Q` silences it like anything
+else.
+
+`claude_on_reply` is **`off` by default**, deliberately: with autoread on
+the reply has already been read as it streamed, so announcing it again
+would repeat it. `announce` says a reply has arrived; `read` reads it out,
+which is the mode that earns its place with autoread *off* — the finished
+reply without the streaming, the tool calls or the chrome.
+`claude_reply_max` (1200) cuts a long one at a line boundary.
+
+The hook swallows every error and always exits 0. A broken accessibility
+helper that stopped Claude Code working would be worse than one that said
+nothing — and the tests feed it garbage, empty input and a session id that
+tries to escape the directory to prove it.
+
 ## 1.5.0
 
 **Claude Code mode.** Autoread in a full-screen program hears its

@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 from typing import Any
 
@@ -39,6 +39,13 @@ from orca.extension import Extension
 from orca.extension_preferences import ExtensionPreference, ExtensionPreferenceKind as Kind
 
 from . import log
+from .claude_hook import (
+    DEFAULT_REPLY_MAX,
+    ON_REPLY_ANNOUNCE,
+    ON_REPLY_OFF,
+    ON_REPLY_READ,
+    ReplyWatcher,
+)
 from .monitor import (
     DEFAULT_ANNOUNCE_DELTA,
     DEFAULT_ANNOUNCE_INTERVAL,
@@ -96,7 +103,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.5.0"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.6.0"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
@@ -113,6 +120,10 @@ class TerminalCompanion(Extension):
         ("filter_claude_chrome",
          "Ignore Claude Code's own interface when it is on screen", True,
          Kind.BOOLEAN),
+        ("claude_on_reply", "When Claude Code finishes a reply",
+         ON_REPLY_OFF, Kind.ENUM),
+        ("claude_reply_max", "Cut a read reply after this many characters",
+         DEFAULT_REPLY_MAX, Kind.INTEGER),
         ("allow_bare_sigil", "Treat a bare $ or # as a prompt", False, Kind.BOOLEAN),
         ("speech_mode", "How new output meets speech already in progress",
          SPEECH_QUEUE, Kind.ENUM),
@@ -137,6 +148,7 @@ class TerminalCompanion(Extension):
         self._reader: Reader | None = None
         self._watcher: TerminalWatcher | None = None
         self._regions = RegionSet()
+        self._replies: ReplyWatcher | None = None
         #: The first line of an area being marked, or None.
         self._pending_mark: int | None = None
 
@@ -163,6 +175,11 @@ class TerminalCompanion(Extension):
         """
 
         options = {
+            "claude_on_reply": (
+                (ON_REPLY_OFF, "Nothing -- autoread has already read it"),
+                (ON_REPLY_ANNOUNCE, "Say that a reply has arrived"),
+                (ON_REPLY_READ, "Read the reply out"),
+            ),
             "speech_mode": (
                 (SPEECH_QUEUE, "Queue it, so nothing is cut off"),
                 (SPEECH_BATCH, "Let a new burst cut off the one before"),
@@ -248,12 +265,36 @@ class TerminalCompanion(Extension):
         if self._watcher.install():
             log.debug(f"terminal companion {self.VERSION} started")
 
+        # The Claude Code Stop hook's drop directory. Watched whatever the
+        # setting says, so that switching the setting on takes effect
+        # without a reload; what to *say* is decided when a payload lands.
+        self._replies = ReplyWatcher(self._speak_reply, live)
+        self._replies.install()
+
     def _stop(self) -> None:
+        if self._replies is not None:
+            self._replies.uninstall()
+        self._replies = None
         if self._watcher is not None:
             self._watcher.uninstall()
         self._watcher = None
         self._reader = None
         log.close()
+
+    def _speak_reply(self, message: str) -> None:
+        """Say a finished reply, unless the reader has asked for quiet.
+
+        Routed through the watcher rather than spoken directly so that
+        Orca+Ctrl+Q silences this as it silences everything else -- a
+        reply announced at someone who has just asked for silence is the
+        opposite of helpful.
+        """
+
+        if self._reader is not None and self._reader.quiet:
+            log.debug("finished reply not spoken: quiet")
+            return
+        if self._watcher is not None:
+            self._watcher.speak(message)
 
     # --- commands ---
 

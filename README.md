@@ -254,6 +254,57 @@ On a real captured screen the filter took 21 utterances down to 12, and
 the dozen that remain are the build output, the progress readings and the
 warning — the things actually worth hearing.
 
+### Hearing when Claude Code has finished a reply
+
+Claude Code's `Stop` hook fires when a reply is complete and its payload
+carries `last_assistant_message` — the finished text. The documentation
+says to use that rather than reading the transcript, which is written
+asynchronously and whose format is explicitly internal.
+
+A command hook cannot speak: it runs without a controlling terminal. So
+the hook drops a small payload in `$XDG_RUNTIME_DIR/orca-terminal-companion/claude/`
+and the add-on notices it with a file monitor and says what it contains.
+That keeps one speaker, one voice and one set of settings — `Orca+Ctrl+Q`
+silences this as it silences everything else.
+
+Install the hook:
+
+```
+install -m 0755 hooks/orca-terminal-companion-stop ~/.local/bin/
+```
+
+then add it to `~/.claude/settings.json` **alongside** any Stop hook you
+already have, as a second entry in the list rather than replacing the
+first:
+
+```json
+{ "hooks": { "Stop": [
+    { "hooks": [{ "type": "command", "command": "your-existing-hook" }] },
+    { "hooks": [{ "type": "command",
+                  "command": "/home/you/.local/bin/orca-terminal-companion-stop",
+                  "timeout": 5 }] }
+] } }
+```
+
+`claude_on_reply` chooses what happens, and **it is `off` by default on
+purpose**:
+
+1. **`off`** — nothing. With autoread on, the reply has *already* been read
+   as it streamed, so announcing it again would simply repeat it.
+2. **`announce`** — "Claude has replied", without reading it. For when you
+   have walked away. Note that if you already have a Stop hook that beeps,
+   this is saying the same thing in words.
+3. **`read`** — read the reply out. This is the one that earns its place
+   when autoread is **off**: it gives you the finished reply and none of
+   the streaming, the tool calls or the chrome.
+
+`claude_reply_max` (default 1200) cuts a long reply at a line boundary and
+says "and more"; the terminal still has the whole thing on screen.
+
+**The hook can never break Claude Code.** It swallows every error and
+always exits 0 — a broken accessibility helper that stops Claude Code
+working would be worse than one that says nothing.
+
 ## Known limits
 
 1. **A full-screen program is noisy.** This reads what the terminal says,

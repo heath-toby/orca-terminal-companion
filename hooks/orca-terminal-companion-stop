@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Claude Code Stop hook: tell Orca's Terminal Companion a reply is done.
+
+Reads the hook payload on stdin and drops it in a runtime directory for
+the add-on to notice. It does not speak: a command hook runs without a
+controlling terminal, and having it talk would mean a second voice
+competing with Orca.
+
+**It must never make Claude Code fail.** Every error is swallowed and the
+exit status is always 0. A broken accessibility helper that stops Claude
+Code from working is worse than one that says nothing.
+"""
+
+import json
+import os
+import sys
+import tempfile
+
+SUBDIRECTORY = os.path.join("orca-terminal-companion", "claude")
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    directory = os.path.join(runtime, SUBDIRECTORY)
+    session = str(payload.get("session_id") or "unknown")
+    # Keep only what the add-on uses; the payload can be large and this
+    # file is written on every reply.
+    wanted = {
+        "last_assistant_message": payload.get("last_assistant_message"),
+        "session_id": session,
+        "cwd": payload.get("cwd"),
+        "hook_event_name": payload.get("hook_event_name"),
+    }
+
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        safe = "".join(c for c in session if c.isalnum() or c in "-_")[:64] or "unknown"
+        target = os.path.join(directory, f"{safe}.json")
+        # Written to a temporary file and renamed, so the add-on's file
+        # monitor never sees a half-written payload.
+        handle, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(wanted, stream)
+        os.replace(temporary, target)
+    except Exception:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)
