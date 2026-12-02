@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 from typing import Any
 
@@ -96,7 +96,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.3.0"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.4.0"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
@@ -107,6 +107,8 @@ class TerminalCompanion(Extension):
         ("focused_only", "Only read the terminal that has focus", True, Kind.BOOLEAN),
         ("speak_progress", "Announce progress bars drawn in text", True, Kind.BOOLEAN),
         ("announce_finished", "Say when a command has finished", True, Kind.BOOLEAN),
+        ("finished_after", "Only for commands that ran at least this long (seconds)",
+         2.0, Kind.FLOAT),
         ("collapse_repeats", "Shorten runs of a repeated character", True, Kind.BOOLEAN),
         ("allow_bare_sigil", "Treat a bare $ or # as a prompt", False, Kind.BOOLEAN),
         ("speech_mode", "How new output meets speech already in progress",
@@ -182,6 +184,7 @@ class TerminalCompanion(Extension):
             prompt_patterns=tuple(self.setting("prompt_patterns") or ()),
             allow_bare_sigil=bool(self.setting("allow_bare_sigil")),
             speech_mode=str(self.setting("speech_mode")),
+            finished_after=max(0.0, float(self.setting("finished_after"))),
             repeat_window=max(0.0, float(self.setting("repeat_window"))),
         )
 

@@ -295,10 +295,10 @@ class TerminalWatcher:
         self._flush_id = 0
         try:
             mode = getattr(self._settings(), "speech_mode", "queue")
-            for index, message in enumerate(self._reader.flush(time.monotonic())):
-                if should_interrupt(mode, index):
+            for index, utterance in enumerate(self._reader.flush(time.monotonic())):
+                if should_interrupt(mode, index, utterance.kind):
                     self._interrupt()
-                self._speak(message)
+                self._speak(utterance.text)
             self._check_regions()
             if self._reader.holding:
                 # An unterminated line is still waiting. Nothing else will

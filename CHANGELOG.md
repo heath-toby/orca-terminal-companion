@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.0
+
+Two faults Toby hit in real use, both in the "command finished"
+announcement.
+
+**It cut off the output it was talking about.** With `speech_mode` set to
+`batch`, "finished" arrived in a later flush than the command's own output
+and interrupted it mid-read: stopping a `ping` meant the statistics were
+silenced by the announcement that the command had ended. An utterance now
+carries its **kind**, and only *output* may interrupt. A progress reading
+or a finish is a remark *about* output, and letting it interrupt silences
+what it refers to.
+
+**It fired for every command, ever.** `ls` does not need announcing: the
+reader heard its output and the prompt came straight back. New setting
+`finished_after`, default **2 seconds** — only a command that ran at least
+that long is announced, which is the one you walked away from. Zero
+restores the old behaviour. A finish that could not be timed is still
+announced, because not knowing is no reason to stay silent.
+
+Verified by replaying the ping case: the statistics are spoken whole, and
+"ping 1.1.1.1 finished" follows them instead of cutting them off.
+
 ## 1.3.0
 
 **A watched region now reports only the lines that are new in it**, rather

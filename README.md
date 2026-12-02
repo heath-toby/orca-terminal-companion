@@ -208,6 +208,15 @@ hearing the past rather than the present. `speech_mode` chooses:
    or a status line, wrong for reading a log, because most of it is cut off
    before it is said.
 
+**Only output interrupts.** A progress reading or a "finished" is a remark
+*about* the output, so letting it cut in would silence the very thing it
+refers to — stopping a `ping` once meant the statistics were lost to the
+announcement that the command had ended.
+
+Nor does every command get announced. `finished_after` (default 2 seconds)
+keeps "finished" for the command you walked away from rather than every
+`ls`; zero announces everything.
+
 The quiet key interrupts too, whatever the mode — it has to, or "be quiet"
 would stop new output arriving while you went on hearing the backlog.
 

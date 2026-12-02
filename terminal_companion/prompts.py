@@ -158,12 +158,19 @@ class PromptTracker:
     def __init__(self) -> None:
         self._saw_output = False
         self._last_command = ""
+        self._started_at: float | None = None
+        #: How long the command that last finished had been running, or
+        #: None when it could not be timed. Read after feed() reports a
+        #: finish, so a caller can decline to announce a trivial command.
+        self.last_duration: float | None = None
 
     def reset(self) -> None:
         """Forget what has been seen -- on a new terminal, or a new session."""
 
         self._saw_output = False
         self._last_command = ""
+        self._started_at = None
+        self.last_duration = None
 
     def feed(
         self,
@@ -171,6 +178,7 @@ class PromptTracker:
         extra_patterns: tuple[re.Pattern[str], ...] = (),
         exact_matches: tuple[str, ...] = (),
         allow_bare_sigil: bool = False,
+        now: float | None = None,
     ) -> str | None:
         """Report the finished command when ``line`` ends one, else None.
 
@@ -187,10 +195,17 @@ class PromptTracker:
                 # command, not the end of it.
                 self._last_command = command
                 self._saw_output = False
+                self._started_at = now
                 return None
             if self._saw_output:
                 finished, self._last_command = self._last_command, ""
                 self._saw_output = False
+                self.last_duration = (
+                    None
+                    if now is None or self._started_at is None
+                    else max(0.0, now - self._started_at)
+                )
+                self._started_at = None
                 return finished
             return None
         if line.strip():

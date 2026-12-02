@@ -26,6 +26,28 @@ from .output import DEFAULT_MAX_CHARACTERS, collapse_repeats, summarize, to_line
 from .prompts import PromptTracker, compile_patterns, looks_like_prompt
 
 
+#: What an utterance is, which decides whether it may interrupt.
+KIND_OUTPUT = "output"
+KIND_PROGRESS = "progress"
+KIND_FINISHED = "finished"
+
+
+@dataclass(frozen=True)
+class Utterance:
+    """One thing to say, and what sort of thing it is.
+
+    The kind matters because of interrupting. In `batch` mode a new burst
+    cuts off the one before, which is right for *output* -- the newest
+    screenful is the one worth hearing. It is wrong for an announcement:
+    "finished" arriving in a later flush than the command's own output
+    would cut that output off mid-read, which is exactly what Toby hit
+    with ping. An announcement about output must never silence it.
+    """
+
+    text: str
+    kind: str = KIND_OUTPUT
+
+
 #: Speak everything, in order. Nothing is cut off, so on fast output the
 #: reader hears the past rather than the present.
 SPEECH_QUEUE = "queue"
@@ -40,13 +62,19 @@ SPEECH_LINE = "line"
 SPEECH_MODES = (SPEECH_QUEUE, SPEECH_BATCH, SPEECH_LINE)
 
 
-def should_interrupt(mode: str, index: int) -> bool:
-    """Whether to cut off current speech before saying message ``index``.
+def should_interrupt(mode: str, index: int, kind: str = KIND_OUTPUT) -> bool:
+    """Whether to cut off current speech before saying this utterance.
 
     ``index`` counts from 0 within one flush, so "the first message of a
     batch" and "every message" are the two interesting cases.
+
+    **Only output interrupts.** A progress reading or a "finished" is a
+    remark *about* the output, and letting it interrupt means the output
+    it refers to is cut off before it has been heard.
     """
 
+    if kind != KIND_OUTPUT:
+        return False
     if mode == SPEECH_LINE:
         return True
     if mode == SPEECH_BATCH:
@@ -70,6 +98,10 @@ class ReaderSettings:
     finished_message: str = "finished"
     #: One of SPEECH_QUEUE, SPEECH_BATCH or SPEECH_LINE.
     speech_mode: str = SPEECH_QUEUE
+    #: Only announce a finish for a command that ran at least this long.
+    #: Announcing every `ls` is noise; the point of "finished" is the
+    #: command you walked away from. Zero announces every command.
+    finished_after: float = 2.0
     #: Seconds within which an identical line is treated as a repaint and
     #: not read again. Measured need: VTE re-emits text it has already sent
     #: when the terminal scrolls or a full-screen program redraws, and Orca
@@ -220,7 +252,7 @@ class Reader:
 
     # --- deciding ---
 
-    def flush(self, now: float) -> list[str]:
+    def flush(self, now: float) -> list[Utterance]:
         """What to say about the output accumulated so far, in order.
 
         Returns an empty list when there is nothing to say, which is the
@@ -265,7 +297,7 @@ class Reader:
 
         extra = compile_patterns(self.settings.prompt_patterns)
         exact = tuple(self.settings.prompt_exact)
-        spoken: list[str] = []
+        spoken: list[Utterance] = []
         plain: list[str] = []
 
         for line in to_lines(text):
@@ -295,17 +327,18 @@ class Reader:
 
             # State first, for every line, repaint or not.
             finished = self.prompts.feed(
-                line, extra, exact, self.settings.allow_bare_sigil
+                line, extra, exact, self.settings.allow_bare_sigil, now
             )
 
-            if finished is not None and self.settings.announce_finished:
+            if finished is not None and self._worth_announcing():
                 plain, spoken = self._drain(plain, spoken)
                 name = finished.strip()
-                spoken.append(
+                spoken.append(Utterance(
                     f"{name} {self.settings.finished_message}"
                     if name
-                    else self.settings.finished_message
-                )
+                    else self.settings.finished_message,
+                    KIND_FINISHED,
+                ))
 
             if is_prompt or repaint:
                 # A prompt line is never read as output: it is either the
@@ -322,7 +355,7 @@ class Reader:
             if progress is not None:
                 if self.settings.speak_progress:
                     plain, spoken = self._drain(plain, spoken)
-                    spoken.append(progress)
+                    spoken.append(Utterance(progress, KIND_PROGRESS))
                 continue
             if known_bar:
                 continue
@@ -333,6 +366,24 @@ class Reader:
 
         plain, spoken = self._drain(plain, spoken)
         return spoken
+
+    def _worth_announcing(self) -> bool:
+        """Whether this finish is worth saying aloud.
+
+        A command that returned in a blink needs no announcement -- the
+        reader heard its output and the prompt came straight back. The
+        point of "finished" is the command you walked away from. An
+        untimed finish is announced, because not knowing is not a reason
+        to stay silent.
+        """
+
+        if not self.settings.announce_finished:
+            return False
+        floor = self.settings.finished_after
+        if floor <= 0:
+            return True
+        duration = self.prompts.last_duration
+        return duration is None or duration >= floor
 
     def _for_speech(self, line: str) -> str:
         """A plain output line, made easier to listen to.
@@ -347,7 +398,9 @@ class Reader:
             return line
         return collapse_repeats(line).strip()
 
-    def _drain(self, plain: list[str], spoken: list[str]) -> tuple[list[str], list[str]]:
+    def _drain(
+        self, plain: list[str], spoken: list[Utterance]
+    ) -> tuple[list[str], list[Utterance]]:
         """Move pending plain lines into the spoken list, summarised.
 
         Kept in order: an announcement that arrives mid-output must be said
@@ -356,5 +409,8 @@ class Reader:
         """
 
         if plain:
-            spoken.extend(summarize(plain, self.settings.max_characters))
+            spoken.extend(
+                Utterance(text, KIND_OUTPUT)
+                for text in summarize(plain, self.settings.max_characters)
+            )
         return [], spoken
