@@ -128,12 +128,31 @@ They are real prompts for some people, but on that same corpus they matched
 finished" while reading a source file is worse than missing a prompt. Turn
 them on with `allow_bare_sigil` if your `PS1` really is `$ `.
 
+### Read it only if Orca will not
+
+Orca speaks an insertion whose reason appears in a local `reason_messages`
+dict in `scripts/default.py` and is not in `silent_reasons`; everything
+else gets "Not speaking inserted string due to lack of cause" and is
+dropped. So this add-on skips every reason in that first set, plus the
+terminal repaints Orca presents in its own branch, plus typing echo.
+
+Getting that list wrong by hand caused real double-reading:
+`UNSPECIFIED_COMMAND` — Orca's *"due to command"* — was missing, which is
+why **short commands were doubled and long ones were not.** The first
+insertion after Enter is attributed to the command and spoken by Orca,
+while later output from the same long-running command falls through to
+`UNKNOWN`, which Orca drops and this add-on reads.
+
+`tests-double-read.py` therefore reads Orca's own `reason_messages` and
+`silent_reasons` out of its source with the AST and fails if the skip-list
+stops covering them, so a reason added in a future Orca shows up as a
+failing test rather than as everything said twice.
+
 ### Not reading your own typing back
 
-Two guards. Orca's own event classification already labels typing echo, and
-those reasons are skipped along with the repaints Orca presents itself. For
-a shell that redraws the whole line on each keystroke, a short insertion
-within 120 ms of a keypress is treated as echo too.
+Beyond those reasons, a shell that redraws its whole line on each
+keystroke produces insertions Orca attributes to nothing, so a short
+insertion within 120 ms of a keypress is treated as echo too.
 
 ### Why its own AT-SPI listener
 
