@@ -123,12 +123,15 @@ def build(**settings):
     """A watcher with Orca's bits stubbed, collecting what it would speak."""
     spoken: list[str] = []
     reader = Reader(settings=ReaderSettings(**settings))
-    live = types.SimpleNamespace(focused_only=False, flush_ms=10)
+    live = types.SimpleNamespace(
+        focused_only=False, flush_ms=10,
+        speech_mode=settings.get("speech_mode", "queue"))
     watcher = TerminalWatcher(reader, lambda: live)
     watcher._speak = staticmethod(lambda m: spoken.append(m))  # type: ignore[method-assign]
     watcher._wanted = lambda event: event.source.get_role() == _FakeRole.TERMINAL
     watcher._check_regions = lambda: None  # type: ignore[method-assign]
-    watcher._interrupt = staticmethod(lambda: None)  # type: ignore[method-assign]
+    watcher._interrupt = staticmethod(  # type: ignore[method-assign]
+        lambda: spoken.append("<interrupt>"))
     return watcher, spoken
 
 
@@ -205,11 +208,16 @@ w5._keypress_since_quiet = lambda: False
 w5.arm_quiet()
 w5._on_insert(_Event("while quiet\n"))
 run_timers()
-check("nothing is spoken while quiet", spoken5, [])
+# The <interrupt> is the quiet key cutting off the backlog, which is the
+# point of it: speak_message queues, so without interrupting, "be quiet"
+# would stop new output while the reader went on hearing the old.
+check("arming quiet interrupts, and nothing new is spoken",
+      spoken5, ["<interrupt>"])
 w5._keypress_since_quiet = lambda: True
 w5._on_insert(_Event("after a key\n"))
 run_timers()
-check("and reading resumes after a keypress", spoken5, ["after a key"])
+check("and reading resumes after a keypress",
+      spoken5, ["<interrupt>", "after a key"])
 
 
 # --- a broken event must not take the screen reader down -------------------
@@ -231,6 +239,28 @@ check("an event that raises is swallowed, not propagated", survived, True)
 w6._on_insert(_Event("still working\n"))
 run_timers()
 check("and the watcher still works afterwards", spoken6, ["still working"])
+
+# --- speech modes, where the interrupting actually happens -----------------
+# The <interrupt> entries are the stubbed interrupt call, so these rows show
+# the real interleaving of cutting off and speaking.
+
+def say(mode):
+    w, spoken = build(speech_mode=mode)
+    w.install()
+    w._on_insert(_Event("one\ntwo\nthree\n"))
+    run_timers()
+    return spoken
+
+
+check("queueing speaks all three and interrupts nothing",
+      say("queue"), ["one", "two", "three"])
+check("batch interrupts once then speaks the burst",
+      say("batch"), ["<interrupt>", "one", "two", "three"])
+check("line interrupts before each, so only the last survives in practice",
+      say("line"),
+      ["<interrupt>", "one", "<interrupt>", "two", "<interrupt>", "three"])
+check("an unknown mode falls back to queueing",
+      say("nonsense"), ["one", "two", "three"])
 
 width = max(len(r[0]) for r in rows)
 print()

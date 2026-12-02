@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0
+
+**`speech_mode`: let new output interrupt rather than queue.** Orca's
+`speak_message` queues, so until now a fast terminal had you hearing the
+past rather than the present, with no way to change it.
+
+1. `queue` (default) — nothing is cut off, as before.
+2. `batch` — a new burst cuts off the one before it; within a burst, lines
+   still queue, so a batch is heard whole but a newer batch wins.
+3. `line` — every line cuts off the one before, so you hear only the
+   newest line of a burst. Right for a counter or a status line; wrong for
+   reading a log.
+
+An unrecognised value falls back to queueing rather than failing.
+
 ## 1.1.0
 
 **Marking an area to watch**, on `Orca+Ctrl+B`. The region engine always

@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 from typing import Any
 
@@ -46,7 +46,13 @@ from .monitor import (
     ProgressMonitor,
 )
 from .output import DEFAULT_MAX_CHARACTERS
-from .reader import Reader, ReaderSettings
+from .reader import (
+    SPEECH_BATCH,
+    SPEECH_LINE,
+    SPEECH_QUEUE,
+    Reader,
+    ReaderSettings,
+)
 from .regions import (
     Region,
     RegionSet,
@@ -90,7 +96,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.1.0"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.2.0"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
@@ -103,6 +109,8 @@ class TerminalCompanion(Extension):
         ("announce_finished", "Say when a command has finished", True, Kind.BOOLEAN),
         ("collapse_repeats", "Shorten runs of a repeated character", True, Kind.BOOLEAN),
         ("allow_bare_sigil", "Treat a bare $ or # as a prompt", False, Kind.BOOLEAN),
+        ("speech_mode", "How new output meets speech already in progress",
+         SPEECH_QUEUE, Kind.ENUM),
         ("flush_ms", "Wait this many milliseconds before reading", 150, Kind.INTEGER),
         ("max_characters", "Summarise output longer than this", DEFAULT_MAX_CHARACTERS,
          Kind.INTEGER),
@@ -149,8 +157,18 @@ class TerminalCompanion(Extension):
         boolean, a number or a list of strings.
         """
 
+        options = {
+            "speech_mode": (
+                (SPEECH_QUEUE, "Queue it, so nothing is cut off"),
+                (SPEECH_BATCH, "Let a new burst cut off the one before"),
+                (SPEECH_LINE, "Let every line cut off the one before"),
+            ),
+        }
         return [
-            ExtensionPreference(key=key, label=label, default=default, kind=kind)
+            ExtensionPreference(
+                key=key, label=label, default=default, kind=kind,
+                options=options.get(key, ()),
+            )
             for key, label, default, kind in self._PREFERENCES
         ]
 
@@ -163,6 +181,7 @@ class TerminalCompanion(Extension):
             max_characters=max(80, int(self.setting("max_characters"))),
             prompt_patterns=tuple(self.setting("prompt_patterns") or ()),
             allow_bare_sigil=bool(self.setting("allow_bare_sigil")),
+            speech_mode=str(self.setting("speech_mode")),
             repeat_window=max(0.0, float(self.setting("repeat_window"))),
         )
 

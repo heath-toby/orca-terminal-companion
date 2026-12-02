@@ -19,7 +19,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from terminal_companion.monitor import ProgressMonitor
-from terminal_companion.reader import Reader, ReaderSettings
+from terminal_companion.reader import (
+    SPEECH_BATCH,
+    SPEECH_LINE,
+    SPEECH_QUEUE,
+    Reader,
+    ReaderSettings,
+    should_interrupt,
+)
 
 rows, fails = [], 0
 
@@ -204,6 +211,24 @@ check("a reset forgets the confirmed bar, so it reads as text again",
 check("an empty flush is empty", reader().flush(0.0), [])
 check("adding empty text changes nothing",
       (lambda r: (r.add(""), r.flush(0.0))[1])(reader()), [])
+
+# --- how new output meets speech already in progress -----------------------
+# Orca's speak_message queues, so by default a fast terminal has the reader
+# hearing the past rather than the present. These three modes choose.
+
+check("queueing never interrupts",
+      [should_interrupt(SPEECH_QUEUE, i) for i in range(3)],
+      [False, False, False])
+check("batch interrupts once, at the start of the burst",
+      [should_interrupt(SPEECH_BATCH, i) for i in range(3)],
+      [True, False, False])
+check("line interrupts before every message",
+      [should_interrupt(SPEECH_LINE, i) for i in range(3)],
+      [True, True, True])
+check("an unknown mode is treated as queueing, not as a crash",
+      should_interrupt("nonsense", 0), False)
+check("the default mode is queueing",
+      ReaderSettings().speech_mode, SPEECH_QUEUE)
 
 width = max(len(r[0]) for r in rows)
 print()

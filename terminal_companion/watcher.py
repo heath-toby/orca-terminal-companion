@@ -29,7 +29,7 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib  # noqa: E402
 
 from . import log
-from .reader import Reader
+from .reader import Reader, should_interrupt
 
 #: The event Orca drops and we want.
 _INSERT = "object:text-changed:insert"
@@ -294,7 +294,10 @@ class TerminalWatcher:
 
         self._flush_id = 0
         try:
-            for message in self._reader.flush(time.monotonic()):
+            mode = getattr(self._settings(), "speech_mode", "queue")
+            for index, message in enumerate(self._reader.flush(time.monotonic())):
+                if should_interrupt(mode, index):
+                    self._interrupt()
                 self._speak(message)
             self._check_regions()
             if self._reader.holding:

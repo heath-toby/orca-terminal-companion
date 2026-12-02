@@ -174,6 +174,24 @@ stopping state being **tracked** — the prompt tracker still needs to know
 that output happened, or the second of two identical commands loses its
 "finished".
 
+### Interrupting, rather than queueing
+
+Orca's `speak_message` **queues**, so by default a fast terminal has you
+hearing the past rather than the present. `speech_mode` chooses:
+
+1. **`queue`** (default) — nothing is cut off. You hear everything, in
+   order, which on a busy terminal means falling behind.
+2. **`batch`** — a new burst of output cuts off the burst before it.
+   Within a burst the lines still queue, so you hear that batch whole, but
+   a newer one always wins. This is the one to try first.
+3. **`line`** — every line cuts off the one before. In practice that means
+   hearing only the newest line of any burst: right for a counter, a clock
+   or a status line, wrong for reading a log, because most of it is cut off
+   before it is said.
+
+The quiet key interrupts too, whatever the mode — it has to, or "be quiet"
+would stop new output arriving while you went on hearing the backlog.
+
 ## Known limits
 
 1. **A full-screen program is noisy.** This reads what the terminal says,

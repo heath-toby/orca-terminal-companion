@@ -26,6 +26,34 @@ from .output import DEFAULT_MAX_CHARACTERS, collapse_repeats, summarize, to_line
 from .prompts import PromptTracker, compile_patterns, looks_like_prompt
 
 
+#: Speak everything, in order. Nothing is cut off, so on fast output the
+#: reader hears the past rather than the present.
+SPEECH_QUEUE = "queue"
+#: Each batch of output cuts off the batch before it. Within a batch the
+#: lines still queue, so a burst is heard whole, but a *newer* burst wins.
+SPEECH_BATCH = "batch"
+#: Every line cuts off the one before. In practice that means hearing only
+#: the newest line of any burst -- right for a counter or a status line,
+#: wrong for reading a log.
+SPEECH_LINE = "line"
+
+SPEECH_MODES = (SPEECH_QUEUE, SPEECH_BATCH, SPEECH_LINE)
+
+
+def should_interrupt(mode: str, index: int) -> bool:
+    """Whether to cut off current speech before saying message ``index``.
+
+    ``index`` counts from 0 within one flush, so "the first message of a
+    batch" and "every message" are the two interesting cases.
+    """
+
+    if mode == SPEECH_LINE:
+        return True
+    if mode == SPEECH_BATCH:
+        return index == 0
+    return False
+
+
 @dataclass
 class ReaderSettings:
     """What the reader needs to know. Mirrors the extension's preferences."""
@@ -40,6 +68,8 @@ class ReaderSettings:
     allow_bare_sigil: bool = False
     #: Said when a command finishes and we could not tell which it was.
     finished_message: str = "finished"
+    #: One of SPEECH_QUEUE, SPEECH_BATCH or SPEECH_LINE.
+    speech_mode: str = SPEECH_QUEUE
     #: Seconds within which an identical line is treated as a repaint and
     #: not read again. Measured need: VTE re-emits text it has already sent
     #: when the terminal scrolls or a full-screen program redraws, and Orca
