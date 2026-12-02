@@ -213,3 +213,91 @@ ends on an API error), `SessionEnd`. Also `Notification`, and
 
 Hooks cannot write to the terminal; to say something they return
 `systemMessage`, or `terminalSequence` for a notification, title or bell.
+
+---
+
+# Measured: the screen is a better source than these notes allowed (2026-12-02)
+
+Toby pushed back on "why not read the screen", and measuring says he is
+right. The section above dismissed the screen too quickly. Corrected facts,
+all taken from his live gnome-terminal running Claude Code:
+
+## The structure is learnable
+
+A reply's first line carries a literal **`claude:`** prefix. Measured on the
+visible screen:
+
+    'claude: Measured: his terminal exposes 3,029 characters, 55 lines ...'
+    'starts mid-sentence from my previous message. That is the viewport ...'
+
+So "jump to previous/next message" is "find the previous line beginning
+`claude:`". Continuation lines carry no marker -- the text is hard-wrapped
+-- so a message is *a run of lines from one marker to the next*, which is
+all a reader needs. Interim status lines (`Running...`, `Cogitating...`,
+`Tip: Run claude --continue`, `auto mode on ...`) interleave and are
+equally learnable, so they can be filtered.
+
+## The scrollback is there, and it is addressable
+
+The important correction. AT-SPI exposes only the viewport -- **3,029
+characters, 55 lines** -- which is what the section above says. But the
+terminal's **scroll bar sibling supports the AT-SPI value interface**:
+
+    scroll bar: supports_value = True
+    current: 9946.0   range: 0.0 .. 9946.0
+
+So there are ~9,946 lines of history, and the scroll position is a
+*settable number*, not something reachable only by sending keystrokes.
+That means:
+
+1. No `/dev/tty`, no synthetic key events, nothing injected into the
+   session -- which is what made the hook route look necessary.
+2. History is not merely scrollable but **searchable by bisection**: set a
+   value, read 55 lines, decide, set another. Finding one message is a
+   handful of steps, not 180 screenfuls.
+3. The position can be saved before and restored after, so the reader's
+   view ends where it started.
+
+Toby's suggested design -- look on the visible screen first, autoscroll
+only when the target is not there -- is therefore the right shape, with
+one refinement: because the scrollbar is a value, you can jump rather than
+page.
+
+## What the screen route avoids entirely
+
+- The pid-to-session mapping problem, which has **no** documented solution
+  (hooks run without a controlling terminal and carry no pid or tty).
+- The JSONL format, which is documented as internal and able to "break on
+  any release".
+- The `api-request-blob` duplication trap.
+- The transcript's documented asynchronous lag.
+- `sessions/<pid>.json`, which is undocumented entirely.
+
+That is a lot of fragility to trade away for one capability.
+
+## What the transcript still does better
+
+- Exact boundaries, from labelled data rather than inferred from glyphs.
+- `thinking` blocks, which never reach the screen.
+- No disturbance of the reader's view at all.
+- Text that was never rendered, e.g. scrolled past the scrollback limit.
+
+## Still to verify
+
+**Writing the scrollbar value.** Reading it is confirmed; setting it is a
+separate permission and was not tested, because doing so would scroll a
+live session mid-conversation. Test it by saving the current value, setting
+it, reading the text, and restoring -- all recoverable.
+
+Also unverified: whether the `claude:` prefix is stable across Claude Code
+versions and terminal widths, and whether a very long reply's marker can
+scroll out of the viewport while its continuation remains.
+
+## Revised recommendation
+
+1. **Speak each reply when it finishes** -- the `Stop` hook with
+   `last_assistant_message`. Needs neither screen nor transcript.
+2. **Navigation by message** -- the screen, as Toby proposed: markers plus
+   scrollbar-value jumps, with the position restored afterwards.
+3. **The transcript** -- only if `thinking` blocks or a full-text search
+   are wanted later. Not needed for the core feature.
