@@ -97,3 +97,119 @@ Option B, a hook (the preferred direction), uses the documented interface:
 - Include subagent (`isSidechain`) traffic, or keep the main thread only?
 - How to show a tool call collapsed: one line with the tool name and a short
   summary of its input?
+
+---
+
+# Verified against the docs and this machine (2026-12-02)
+
+Added by the terminal-companion session. The notes above are substantially
+correct; this section records what was checked, three corrections, and one
+finding that makes the headline feature far easier than planned.
+
+## Confirmed
+
+- `~/.claude/sessions/<pid>.json` holds `sessionId`, `cwd`, `pid`. Checked:
+  pid 951214 led to the right session.
+- Transcript at `~/.claude/projects/-home-Toby-Development/<id>.jsonl`.
+- The entry taxonomy: `assistant/text`, `assistant/thinking`,
+  `assistant/tool_use`, `user/tool_result`, plus `uuid`, `parentUuid`,
+  `timestamp`, `isMeta`, `isCompactSummary`.
+- The scale estimate. One session held **2,899** tool calls against the
+  "~2,800" guessed above.
+
+## Correction 1: a duplication trap
+
+The transcript also carries `api-request` and `api-request-blob` entries,
+and **the blobs contain copies of the message content**:
+`api-request-blob/text` numbered **1,742** against **1,210** genuine
+`assistant/text`. A parser that walks every `message.content[]` without
+first filtering `type` to `user`/`assistant` reads each reply about 2.4
+times over. The notes list these types as ignorable but do not say they
+hold duplicates.
+
+## Correction 2: `isSidechain` is not a subagent marker
+
+Present on 14,003 entries in a session that spawned several subagents, and
+its value was `False` on **every one**. Subagent traffic is not in the main
+transcript, so the open question "include sidechain traffic?" has no
+subject. It must live elsewhere.
+
+## Correction 3: there is a proper source for "your last prompt"
+
+The `last-prompt` entry type carries `lastPrompt` (the text) and
+`leafUuid`. Authoritative, where inferring from `user` entries with string
+content is not: there were 184 of those against roughly thirty prompts
+actually typed, because injected context arrives in the same shape.
+
+## The headline feature needs no transcript parsing at all
+
+The hook payload **is** as hoped — `session_id`, `transcript_path`, `cwd`
+and `hook_event_name` are documented common fields. But better than that:
+
+> **`Stop` carries `last_assistant_message`**, and the docs explicitly say
+> that a hook needing the final assistant text of the turn should use it
+> *rather than reading the transcript*.
+
+So "speak each reply once it finishes" is a `Stop` hook and a string. No
+parsing, no file watching, no duplication trap, no version fragility. That
+is the most valuable item on the list and it becomes nearly trivial.
+
+The transcript is still wanted for the review window — history, jumping by
+message — but take its path from the hook, never rebuild it: it moves with
+`CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_PROJECT_DIR_NAME`, and a path over 200
+characters is truncated and hashed.
+
+Two further documented cautions:
+
+1. The transcript "is written asynchronously and **may lag** the in-memory
+   conversation", so a file monitor can read a stale file.
+2. "The entry format is internal to Claude Code and changes between
+   versions, so scripts that parse these files directly can break on any
+   release." The *location* is documented; the *format* is not. And
+   `sessions/<pid>.json` is not documented at all — the directory is
+   described only as "one small file per running session, used to detect
+   concurrent sessions and crashes", with no filename scheme and no fields.
+
+## The preferred mapping route is closed
+
+The plan above was to key a hook run to a terminal tab by "the hook's
+controlling tty, which should be Claude's pty". That cannot work:
+
+> "On macOS and Linux, command hooks run in their own session **without a
+> controlling terminal**. The hook process and any child processes can't
+> open `/dev/tty`."
+
+And no documented payload field or environment variable carries a pid, tty
+or terminal identifier. `CLAUDE_PROJECT_DIR` is the project root, not a
+terminal.
+
+So matching a tab to a session needs something else. Three candidates,
+worst to best:
+
+1. **`sessions/<pid>.json`** — works today, wholly undocumented, and the
+   file is removed on exit.
+2. **`session_id` + `cwd` as the key** — documented, but the companion only
+   knows the terminal's pid, so something must still bridge pid to session.
+3. **Have the hook find its own `claude` ancestor.** The hook inherits the
+   parent environment and runs as a child process, so it can walk `/proc`
+   up from its own ppid to the nearest `claude` process and write that pid
+   into its runtime file beside `session_id` and `transcript_path`. Wayterm
+   already knows each tab's foreground pid. That uses only `/proc` plus the
+   documented payload, and needs no internal Claude files.
+   **Unverified:** whether the hook's ancestry actually reaches the `claude`
+   process — the command-hook execution details were not read. Check before
+   relying on it.
+
+Simplest fallback, probably right for one person at one keyboard: if exactly
+one `claude` is running, use it; with more than one, say so and let the
+reader pick.
+
+## Event names, confirmed
+
+`SessionStart` (with `source`: startup, resume, clear, compact, fork),
+`UserPromptSubmit` (with `prompt`), `Stop` (and `StopFailure` when the turn
+ends on an API error), `SessionEnd`. Also `Notification`, and
+`UserPromptExpansion` when a typed command expands.
+
+Hooks cannot write to the terminal; to say something they return
+`systemMessage`, or `terminalSequence` for a notification, title or bell.
