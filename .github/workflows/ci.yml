@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Weekly, so a change in Orca or Python is noticed without a push.
+    - cron: "0 7 * * 1"
+
+jobs:
+  syntax:
+    name: syntax + lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: install ruff
+        run: python -m pip install --upgrade pip ruff
+      - name: compile every .py (catches typos and broken syntax)
+        run: python -m compileall -q terminal_companion tests-*.py hooks/orca-terminal-companion-stop
+      - name: ruff check
+        # Advisory, not a gate: ruff's opinions move and a new release
+        # should not turn the build red on its own.
+        run: ruff check terminal_companion tests-*.py || true
+      - name: the installer scripts are valid shell
+        run: bash -n install.sh && bash -n uninstall.sh
+
+  hook:
+    name: the Stop hook never fails Claude Code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: it exits 0 whatever it is fed
+        # The one part testable with no Orca and no display, and the one
+        # where a failure would break the user's Claude Code rather than
+        # merely this add-on.
+        run: |
+          set -e
+          chmod +x hooks/orca-terminal-companion-stop
+          for payload in '{"session_id":"a","last_assistant_message":"hi"}' \
+                         'not json' '' '[1,2]' '{"session_id":"../../escape"}'; do
+            printf '%s' "$payload" | ./hooks/orca-terminal-companion-stop
+            echo "  exit $? for: ${payload:0:28}"
+          done
+          test -f "${XDG_RUNTIME_DIR:-/tmp}/orca-terminal-companion/claude/a.json" \
+            || test -f "/tmp/orca-terminal-companion/claude/a.json" \
+            || (echo "no payload written" && exit 1)
+          echo "the hook writes a payload and never fails"

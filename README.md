@@ -334,8 +334,13 @@ working would be worse than one that says nothing.
 for t in tests-*.py; do python3 "$t"; done
 ```
 
-Everything except `tests-orca-api.py` and `tests-bindings.py` is pure: no
-Orca, no AT-SPI, no display, no sleeping. The clock is injected.
+Most of it is pure — no AT-SPI, no display, no sleeping, with the clock
+injected — but the suites import the package, and the package imports Orca,
+so **Orca must be installed to run them**. CI therefore checks only what
+can be checked without it: that everything compiles, that the installer
+scripts are valid shell, and that the Stop hook exits 0 whatever it is fed,
+which is the one failure that would break Claude Code rather than merely
+this add-on.
 
 `tests-orca-api.py` asserts that every Orca attribute the package names
 actually exists, including a row that extracts every `AXText.<name>` from
