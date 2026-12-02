@@ -34,21 +34,45 @@ from .reader import Reader, should_interrupt
 #: The event Orca drops and we want.
 _INSERT = "object:text-changed:insert"
 
-#: Reasons Orca already presents, or that are the reader's own typing. An
-#: insertion for one of these must not be read a second time.
-_SKIPPED_REASON_NAMES = frozenset(
+#: Reasons Orca itself already speaks, and which this add-on must therefore
+#: leave alone or the reader hears everything twice.
+#:
+#: The list is **Orca's**, not a guess. In ``scripts/default.py`` an
+#: insertion is spoken when its reason appears in a local ``reason_messages``
+#: dict and is not in ``silent_reasons``; everything else gets "Not speaking
+#: inserted string due to lack of cause" and is dropped. So the rule here is
+#: simply: read it only if Orca will not.
+#:
+#: ``UNSPECIFIED_COMMAND`` -- Orca's "due to command" -- is the one that
+#: caused real double-reading, and it explains why it was intermittent:
+#: the first insertion after Enter is attributed to the command, while later
+#: output from the same long-running command falls through to UNKNOWN.
+#:
+#: `tests-double-read.py` extracts both of Orca's sets from its source and
+#: fails if this list stops covering them, so a new reason in a future Orca
+#: shows up as a failing test rather than as everything said twice.
+_SPOKEN_BY_ORCA = frozenset(
     {
+        # From reason_messages, minus the ones in silent_reasons.
+        "UNSPECIFIED_COMMAND",
+        "MOUSE_MIDDLE_BUTTON",
+        "TYPING_ECHOABLE",
+        "AUTO_INSERTION_PRESENTABLE",
+        "SELECTED_TEXT_INSERTION",
+        # Presented by the dedicated terminal branch earlier in the same
+        # handler, which speaks the line itself.
         "TERMINAL_LINE_NAVIGATION_REPAINT",
         "TERMINAL_SCROLLING_REPAINT",
-        "TYPING",
-        "TYPING_ECHOABLE",
-        "PASTE",
-        "BACKSPACE",
-        "DELETE",
-        "SELECTED_TEXT_INSERTION",
-        "SELECTED_TEXT_RESTORATION",
     }
 )
+
+#: Reasons that are the reader's own editing coming back, which Orca
+#: handles through key echo rather than as output.
+_ECHO_REASONS = frozenset({"TYPING", "BACKSPACE", "DELETE", "PASTE",
+                           "SELECTED_TEXT_RESTORATION", "PAGE_SWITCH"})
+
+#: Everything this add-on must not read, for either reason.
+_SKIPPED_REASON_NAMES = _SPOKEN_BY_ORCA | _ECHO_REASONS
 
 #: How long after a keystroke an insertion is assumed to be its echo. Orca's
 #: own reason classification catches most echo, but a shell that redraws the

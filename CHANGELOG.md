@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.6.1
+
+**Output was being read twice.** Orca does speak some command output, and
+the skip-list here had missed three of the reasons it speaks — above all
+`UNSPECIFIED_COMMAND`, Orca's own "due to command".
+
+That is why it was intermittent: the first insertion after Enter is
+attributed to the command and spoken by Orca, while later output from the
+same long-running command falls through to `UNKNOWN`, which Orca drops and
+this add-on reads. Short commands were therefore doubled and long ones were
+not.
+
+`MOUSE_MIDDLE_BUTTON` and `AUTO_INSERTION_PRESENTABLE` were missing too.
+
+The rule is now stated the right way round — **read it only if Orca will
+not** — and `tests-double-read.py` enforces it by reading Orca's own
+`reason_messages` and `silent_reasons` **out of its source with the AST**
+and failing if the skip-list stops covering them. Hand-maintaining that
+list is how the bug happened, so a reason added in a future Orca now shows
+up as a failing test rather than as everything being said twice.
+
 ## 1.6.0
 
 **Hearing when Claude Code has finished a reply**, via its `Stop` hook.
