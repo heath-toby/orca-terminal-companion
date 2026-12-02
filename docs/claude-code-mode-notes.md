@@ -301,3 +301,70 @@ scroll out of the viewport while its continuation remains.
    scrollbar-value jumps, with the position restored afterwards.
 3. **The transcript** -- only if `thinking` blocks or a full-text search
    are wanted later. Not needed for the core feature.
+
+---
+
+# Measured: the chrome boundary (2026-12-02)
+
+Toby asked how he could mark out the content area when a reply runs from
+one line to several dozen. Three samples of his live screen, four seconds
+apart, answer it.
+
+Terminal is 55 rows, 54 used. The bottom of the screen:
+
+    row 47  'cat > "$S/geom.py" <<PYEOF...)'          <- content
+    row 48  'Running...  (8s)'                        <- volatile
+    row 49  '(ctrl+b to run in background)'           <- volatile
+    row 50  'Hyperspacing...'                         <- volatile
+    row 51  'auto mode on (shift+tab to cycle) ...'   <- FIXED
+    row 52  '/rc'                                     <- FIXED
+    row 53  ' Orca Extension Migration'               <- FIXED
+    row 54  '$'                                       <- FIXED
+
+Rows 51-54 were **byte-identical in all three samples**. Rows 48-50 change
+every few seconds *and change height*: sample 1 had two volatile lines,
+samples 2 and 3 had three.
+
+## Reply length is not the problem
+
+A region is a fixed window onto the screen and content scrolls *through*
+it, so a one-line reply and a forty-line reply both simply push lines
+through the region. The multiset diff added in 1.3.0 reports only what
+arrived. So "mark rows 1 to 47" works regardless of reply length.
+
+## The boundary wobble is the problem
+
+The volatile block is two or three rows deep depending on what Claude Code
+is doing. A region ending at row 47 therefore has about one row of slack:
+when the block is two lines rather than three, content occupies row 48, just
+outside the region, and **the last line of a reply is missed**. Over a long
+session that is a line lost here and there with no indication.
+
+So Toby's guess is right -- this belongs in the Claude Code helper -- and
+the measurement says precisely what the helper has to do.
+
+## What the helper should do instead of marking
+
+Two options, both better than a fixed region:
+
+1. **Find the boundary by marker.** `auto mode on (shift+tab to cycle)`
+   appeared at row 51 in every sample. Content is everything above the row
+   holding that string, less the volatile lines below the last content.
+   One string to match, and it moves with the window.
+2. **Filter the chrome by pattern, and autoread the rest.** Simpler and
+   needs no region at all: recognise the chrome lines wherever they are --
+   `auto mode on ...`, `/rc`, the session title, a bare `$`, `Running...`,
+   `Hyperspacing...` and the other spinner verbs, `(ctrl+b to run in
+   background)`, `(Ns)` and `(Ns - timeout 1m)` -- and drop them. Autoread
+   then reads replies and tool lines and nothing else.
+
+Option 2 looks like the right shape: it is a list of patterns rather than
+geometry, so it does not care about window size, boundary wobble, or where
+the reader has scrolled. The risk is the spinner verbs, which are a long
+and changing list ("Cogitating", "Polishing", "Hyperspacing", "Running"),
+so match the *shape* -- a single capitalised word ending in an ellipsis, on
+its own line -- rather than enumerating them.
+
+Worth checking tomorrow: whether the chrome rows are distinguishable by a
+text attribute (colour, dim) as well as by content, which would be sturdier
+than either.
