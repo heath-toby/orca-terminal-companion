@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from terminal_companion.regions import (
     Region,
+    new_lines,
     RegionSet,
     describe_span,
     line_index_for_offset,
@@ -98,7 +99,7 @@ check("marking a region does not immediately report a change",
 s = fresh()
 check("a change in the region is reported",
       s.changes(["first line", "second line", "third line", "status: busy"]),
-      [("status", "status: busy")])
+      [("status", ["status: busy"])])
 check("and is only reported once",
       s.changes(["first line", "second line", "third line", "status: busy"]), [])
 
@@ -107,8 +108,8 @@ check("a change outside the region is not reported",
       s.changes(["CHANGED", "second line", "third line", "status: ok"]), [])
 
 s = fresh()
-check("content vanishing is reported, as empty text",
-      s.changes(["a", "b", "c", ""]), [("status", "")])
+check("content vanishing is reported, as an empty list",
+      s.changes(["a", "b", "c", ""]), [("status", [])])
 
 s = RegionSet()
 s.add(Region("top", 0, 0), SCREEN)
@@ -116,7 +117,7 @@ s.add(Region("bottom", 3, 3), SCREEN)
 check("two regions are both watched", s.names(), ["top", "bottom"])
 check("both report when both change",
       s.changes(["TOP", "second line", "third line", "BOTTOM"]),
-      [("top", "TOP"), ("bottom", "BOTTOM")])
+      [("top", ["TOP"]), ("bottom", ["BOTTOM"])])
 
 s = RegionSet()
 s.add(Region("a", 0, 0), SCREEN)
@@ -133,7 +134,7 @@ check("clearing removes everything", s.names(), [])
 s = RegionSet()
 s.add(Region("a", 0, 0))
 check("a region added without a snapshot reports its first content",
-      s.changes(SCREEN), [("a", "first line")])
+      s.changes(SCREEN), [("a", ["first line"])])
 
 s = RegionSet()
 s.add(Region("dup", 0, 0), SCREEN)
@@ -189,9 +190,47 @@ watch = RegionSet()
 watch.add(marked, screen)
 check("a marked progress line reports when it advances",
       watch.changes(["build log", "compiling", "[########] 80%", "status: ok"]),
-      [("line 3", "[########] 80%")])
+      [("line 3", ["[########] 80%"])])
 check("and not when something else changes",
       watch.changes(["build log", "CHANGED", "[########] 80%", "status: ok"]), [])
+
+# --- only the new lines, and surviving a scroll ----------------------------
+# The reason changes() reports lines rather than the region's whole text: a
+# content region is tens of lines, and re-speaking all of them because one
+# arrived is no use. And the diff is a multiset, not positional, because a
+# terminal region *scrolls* -- add one line at the bottom and every line
+# above it shifts up, which a positional diff calls a total rewrite.
+
+check("nothing added, nothing new", new_lines(["a", "b"], ["a", "b"]), [])
+check("a line appended is the only new line",
+      new_lines(["a", "b"], ["a", "b", "c"]), ["c"])
+check("a scroll reports only the line that arrived",
+      new_lines(["a", "b", "c"], ["b", "c", "d"]), ["d"])
+check("a scroll of several reports only the arrivals",
+      new_lines(["a", "b", "c"], ["c", "d", "e"]), ["d", "e"])
+check("a changed line in place is reported",
+      new_lines(["a", "b", "c"], ["a", "X", "c"]), ["X"])
+check("a genuinely repeated line is reported again, not collapsed",
+      new_lines(["tick"], ["tick", "tick"]), ["tick"])
+check("and two of a line already seen twice are not reported",
+      new_lines(["tick", "tick"], ["tick", "tick"]), [])
+check("lines removed report nothing new",
+      new_lines(["a", "b", "c"], ["a"]), [])
+check("everything replaced is all new",
+      new_lines(["a", "b"], ["x", "y"]), ["x", "y"])
+
+# The case Toby asked about: a region over the content area, with the
+# status line deliberately outside it.
+CONTENT = ["reply line one", "reply line two", "tool: Bash", "", "status: busy"]
+watch = RegionSet()
+watch.add(Region("content", 0, 2), CONTENT)      # lines 1-3, status excluded
+check("churn on the status line outside the region is ignored",
+      watch.changes(["reply line one", "reply line two", "tool: Bash", "",
+                     "status: thinking"]), [])
+check("and only genuinely new content is announced",
+      watch.changes(["reply line two", "tool: Bash", "tool: Read", "",
+                     "status: idle"]),
+      [("content", ["tool: Read"])])
 
 width = max(len(r[0]) for r in rows)
 print()

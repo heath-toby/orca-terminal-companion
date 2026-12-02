@@ -262,6 +262,62 @@ check("line interrupts before each, so only the last survives in practice",
 check("an unknown mode falls back to queueing",
       say("nonsense"), ["one", "two", "three"])
 
+# --- watched regions, as the watcher announces them ------------------------
+
+import terminal_companion.regions as _regions_mod  # noqa: E402
+
+
+def with_regions(screen, *marks):
+    """A watcher whose terminal shows `screen`, watching the marked spans.
+
+    build() stubs _check_regions to a no-op so the autoread rows do not
+    need a terminal; these rows want the real one back, or they test the
+    stub and pass while reporting nothing.
+    """
+    w, spoken = build()
+    w._check_regions = lambda: TerminalWatcher._check_regions(w)
+    rs = _regions_mod.RegionSet()
+    for name, first, last in marks:
+        rs.add(_regions_mod.Region(name, first, last), screen)
+    w.set_regions(rs)
+    w._focused_terminal_lines = staticmethod(  # type: ignore[method-assign]
+        lambda: screen)
+    return w, spoken, rs
+
+
+SCREEN = ["reply one", "reply two", "tool: Bash", "status: busy"]
+
+w, spoken, rs = with_regions(SCREEN, ("content", 0, 2))
+w._focused_terminal_lines = staticmethod(
+    lambda: ["reply two", "tool: Bash", "tool: Read", "status: idle"])
+w._check_regions()
+check("one region speaks the new line alone, with no name",
+      spoken, ["tool: Read"])
+
+w2, spoken2, _ = with_regions(SCREEN, ("content", 0, 2), ("status", 3, 3))
+w2._focused_terminal_lines = staticmethod(
+    lambda: ["reply two", "tool: Bash", "tool: Read", "status: idle"])
+w2._check_regions()
+check("two regions are named, so it is clear which spoke",
+      spoken2, ["content: tool: Read", "status: status: idle"])
+
+w3, spoken3, _ = with_regions(SCREEN, ("content", 0, 2))
+w3._check_regions()
+check("an unchanged region says nothing", spoken3, [])
+
+w4, spoken4, _ = with_regions(SCREEN, ("status", 3, 3))
+w4._focused_terminal_lines = staticmethod(
+    lambda: ["reply one", "reply two", "tool: Bash", ""])
+w4._check_regions()
+check("a region emptied is reported as cleared", spoken4, ["status cleared"])
+
+w5, spoken5, _ = with_regions(SCREEN, ("content", 0, 2))
+w5._focused_terminal_lines = staticmethod(
+    lambda: ["reply one", "reply two", "tool: Bash", "status: THRASHING"])
+w5._check_regions()
+check("churn outside the region is ignored -- the point of marking it",
+      spoken5, [])
+
 width = max(len(r[0]) for r in rows)
 print()
 for name, want, got_, status in rows:

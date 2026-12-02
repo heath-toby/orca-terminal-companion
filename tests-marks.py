@@ -134,7 +134,7 @@ check("a freshly marked region reports nothing yet",
 check("but reports when its line changes",
       e9._regions.changes(
           ["build log", "compiling foo.c", "[########] 90%", "status: ok"]),
-      [("line 3", "[########] 90%")])
+      [("line 3", ["[########] 90%"])])
 check("and ignores a change elsewhere",
       e9._regions.changes(
           ["CHANGED", "compiling foo.c", "[########] 90%", "status: ok"]), [])
@@ -156,7 +156,7 @@ check("so it stays one line when the screen grows",
 check("and reports when that line itself changes",
       e11._regions.changes(
           ["build log", "compiling foo.c", "[####----] 40%", "status: busy"]),
-      [("line 4", "status: busy")])
+      [("line 4", ["status: busy"])])
 
 e12, _ = extension(review_line=1)
 e12._mark_area()

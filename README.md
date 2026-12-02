@@ -174,6 +174,25 @@ stopping state being **tracked** — the prompt tracker still needs to know
 that output happened, or the second of two identical commands loses its
 "finished".
 
+### Watching the content and ignoring the chrome
+
+A watched region reports **only the lines that are new in it**, not its
+whole text, and the comparison is a multiset rather than positional. That
+matters because a terminal region scrolls: add one line at the bottom and
+every line above it shifts up, which a positional diff calls a total
+rewrite. Asking instead "which lines are here that were not here before"
+reports only what arrived.
+
+Together with marking, that gives a quieter way to follow a full-screen
+program than autoread. Mark the content area and leave the status line
+*outside* the region: new content is announced, and the spinner, timer and
+status churn below it are ignored entirely — because they are not in the
+region, not because anything filters them.
+
+The region's name is spoken only when more than one region is being
+watched. With a single region you know what you marked, and "lines 1 to
+40:" before every new line would be noise.
+
 ### Interrupting, rather than queueing
 
 Orca's `speak_message` **queues**, so by default a fast terminal has you

@@ -320,8 +320,20 @@ class TerminalWatcher:
         lines = self._focused_terminal_lines()
         if lines is None:
             return
-        for name, text in self._regions.changes(lines):
-            self._speak(f"{name}: {text}" if text else f"{name} cleared")
+        changes = self._regions.changes(lines)
+        # The region's name is only worth saying when more than one is
+        # being watched: with a single region the reader knows what they
+        # marked, and "lines 1 to 40:" before every new line of content is
+        # just noise. Orca+Ctrl+E names them on demand either way.
+        name_them = len(self._regions.names()) > 1
+        for name, added in changes:
+            if not added:
+                self._speak(f"{name} cleared")
+                continue
+            for index, line in enumerate(added):
+                self._speak(
+                    f"{name}: {line}" if name_them and index == 0 else line
+                )
 
     @staticmethod
     def _focused_terminal_lines() -> list[str] | None:

@@ -17,7 +17,31 @@ Stateful but pure: no Orca, no AT-SPI, no display.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
+
+
+def new_lines(previous: list[str], current: list[str]) -> list[str]:
+    """The lines of ``current`` that were not in ``previous``, in order.
+
+    Compared as a **multiset**, not by position, and this is the whole
+    point. A terminal region scrolls: when one line is added at the bottom,
+    every line above it shifts up, so a positional diff reports the entire
+    region as changed. Asking instead "which lines are here that were not
+    here before" reports only the line that genuinely arrived.
+
+    Duplicates are counted rather than collapsed, so output that really
+    does repeat a line is reported again.
+    """
+
+    remaining = Counter(previous)
+    added: list[str] = []
+    for line in current:
+        if remaining.get(line, 0) > 0:
+            remaining[line] -= 1
+        else:
+            added.append(line)
+    return added
 
 
 def line_index_for_offset(text: str, offset: int) -> int:
@@ -114,7 +138,8 @@ class RegionSet:
     """The regions being watched, and what they last said."""
 
     regions: dict[str, Region] = field(default_factory=dict)
-    _last: dict[str, str] = field(default_factory=dict, repr=False)
+    #: The lines each region held when last checked, for the multiset diff.
+    _last: dict[str, list[str]] = field(default_factory=dict, repr=False)
 
     def add(self, region: Region, lines: list[str] | None = None) -> None:
         """Start watching ``region``.
@@ -124,7 +149,8 @@ class RegionSet:
         """
 
         self.regions[region.name] = region
-        self._last[region.name] = region.extract(lines) if lines else ""
+        text = region.extract(lines) if lines else ""
+        self._last[region.name] = text.split("\n") if text else []
 
     def remove(self, name: str) -> bool:
         """Stop watching the named region. True if there was one."""
@@ -148,19 +174,30 @@ class RegionSet:
 
         return [region.describe() for region in self.regions.values()]
 
-    def changes(self, lines: list[str]) -> list[tuple[str, str]]:
-        """``(name, new text)`` for every region whose text has changed.
+    def changes(self, lines: list[str]) -> list[tuple[str, list[str]]]:
+        """``(name, the lines that are new)`` for every region that changed.
 
-        A region that has become empty is reported too, with an empty
-        string: something vanishing from a status line is news. Callers
-        must therefore check the list's length rather than the truthiness
-        of the text.
+        Only the new lines, not the region's whole text. A region covering
+        the content area of a screen is tens of lines; re-speaking all of
+        them because one arrived is no use to anybody.
+
+        A region is omitted entirely when nothing is new. A region that has
+        become empty, having had something in it, is reported with an
+        **empty list** -- something vanishing from a status line is news.
+        So callers must test membership, not the truthiness of the lines.
         """
 
-        changed: list[tuple[str, str]] = []
+        changed: list[tuple[str, list[str]]] = []
         for name, region in self.regions.items():
-            current = region.extract(lines)
-            if current != self._last.get(name):
-                self._last[name] = current
-                changed.append((name, current))
+            current = region.extract(lines).split("\n") if region.extract(lines) else []
+            previous = self._last.get(name, [])
+            if current == previous:
+                continue
+            self._last[name] = current
+            if not current:
+                changed.append((name, []))
+                continue
+            added = new_lines(previous, current)
+            if added:
+                changed.append((name, added))
         return changed

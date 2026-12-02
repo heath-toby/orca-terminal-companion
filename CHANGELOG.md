@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.0
+
+**A watched region now reports only the lines that are new in it**, rather
+than its whole text. Toby asked whether he could mark the content area of
+a full-screen program and have *that* announced instead of the status line,
+and the honest answer was that the engine would have re-spoken all forty
+lines of it every time one arrived.
+
+The comparison is a **multiset, not positional**, which is the part that
+makes it work: a terminal region scrolls, so adding one line at the bottom
+shifts every line above it, and a positional diff calls that a total
+rewrite. Asking "which lines are here that were not here before" reports
+only the arrival. A line that genuinely repeats is still reported, because
+the comparison counts rather than collapses.
+
+So marking the content area and leaving the status line outside the region
+now gives a quieter way to follow a TUI than autoread: new content is
+announced, and the spinner and timer churn are ignored because they are
+not in the region.
+
+The region's name is spoken only when more than one is watched.
+
 ## 1.2.0
 
 **`speech_mode`: let new output interrupt rather than queue.** Orca's
