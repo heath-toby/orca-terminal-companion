@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 
+from .claude_code import ClaudeCodeFilter
 from .monitor import ProgressMonitor
 from .progress import detect
 from .output import DEFAULT_MAX_CHARACTERS, collapse_repeats, summarize, to_lines
@@ -98,6 +99,9 @@ class ReaderSettings:
     finished_message: str = "finished"
     #: One of SPEECH_QUEUE, SPEECH_BATCH or SPEECH_LINE.
     speech_mode: str = SPEECH_QUEUE
+    #: Drop Claude Code's own interface -- spinner, timers, mode line --
+    #: when Claude Code is on screen. Inert otherwise.
+    filter_claude_chrome: bool = True
     #: Only announce a finish for a command that ran at least this long.
     #: Announcing every `ls` is noise; the point of "finished" is the
     #: command you walked away from. Zero announces every command.
@@ -125,6 +129,7 @@ class Reader:
     settings: ReaderSettings = field(default_factory=ReaderSettings)
     monitor: ProgressMonitor = field(default_factory=ProgressMonitor)
     prompts: PromptTracker = field(default_factory=PromptTracker)
+    claude: ClaudeCodeFilter = field(default_factory=ClaudeCodeFilter)
     _buffer: str = field(default="", repr=False)
     _quiet_until_keypress: bool = field(default=False, repr=False)
     #: (line, when spoken), newest last.
@@ -221,6 +226,7 @@ class Reader:
         self._partial_since = None
         self._next_offset = None
         self._recent.clear()
+        self.claude.reset()
         self.monitor.reset()
         self.prompts.reset()
 
@@ -300,8 +306,22 @@ class Reader:
         spoken: list[Utterance] = []
         plain: list[str] = []
 
-        for line in to_lines(text):
+        lines = to_lines(text)
+
+        # Settle the Claude Code filter over the *whole* flush before
+        # judging any single line. Doing it line by line made the order
+        # matter: the marker sits near the bottom of the screen, so chrome
+        # printed above it was evaluated while the filter was still
+        # asleep, and leaked. Observing everything first removes that.
+        if self.settings.filter_claude_chrome:
+            for line in lines:
+                self.claude.observe(line, now)
+
+        for line in lines:
             if not line:
+                continue
+
+            if self.settings.filter_claude_chrome and self.claude.should_drop(line, now):
                 continue
 
             is_prompt = looks_like_prompt(

@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.5.0
+
+**Claude Code mode.** Autoread in a full-screen program hears its
+interface as well as its content, and on a live screen the chrome
+outnumbered the replies. `filter_claude_chrome`, on by default, drops the
+spinner, the elapsed-time counter, the mode line, the hints, the status
+rows and the expansion notices. On a real captured screen it took 21
+utterances down to 12.
+
+A filter rather than a marked region, because marking has a boundary and
+the boundary moves: measured three times four seconds apart, the volatile
+block between content and chrome was two rows deep once and three twice,
+so a region ending at a fixed row silently drops the last line of a reply
+whenever the block shrinks.
+
+**Inert unless Claude Code is on screen.** The patterns would eat
+legitimate output elsewhere, so the filter sleeps until it sees Claude
+Code's mode line and sleeps again twenty seconds after that stops
+appearing. No pid, no session id, no transcript.
+
+Three things measurement changed:
+
+1. The spinner is matched by **shape** — a capitalised word ending in an
+   ellipsis — not by listing verbs, so one never seen before is caught.
+2. The filter settles over the **whole flush** before judging any line.
+   Doing it line by line made order matter: the mode line sits near the
+   bottom of the screen, so chrome printed above it was judged while the
+   filter was still asleep, and leaked.
+3. The running-task glyph is **U+25EF LARGE CIRCLE**, not U+25CB WHITE
+   CIRCLE. The obvious guess matched nothing on the real screen; the test
+   now carries both code points.
+
 ## 1.4.0
 
 Two faults Toby hit in real use, both in the "command finished"

@@ -220,6 +220,40 @@ keeps "finished" for the command you walked away from rather than every
 The quiet key interrupts too, whatever the mode — it has to, or "be quiet"
 would stop new output arriving while you went on hearing the backlog.
 
+### Claude Code mode
+
+Claude Code is a full-screen program, so autoread hears its interface as
+well as its content. Measured on a live screen, the chrome outnumbered the
+replies. `filter_claude_chrome` (on by default) drops it: the spinner, the
+elapsed-time counter, the mode line, the hints, the status rows, the
+expansion notices.
+
+Why a filter and not a marked region. Marking the content area nearly
+works, and reply length is not the obstacle — a region is a fixed window
+and content scrolls through it, which the multiset diff handles. What
+defeats it is the boundary: three samples of a live screen four seconds
+apart had the volatile block between content and chrome two rows deep in
+one and three in the others. A region ending at a fixed row therefore has
+about a row of slack, and when the block shrinks the last line of a reply
+falls outside the region and is lost with no indication. A filter has no
+geometry to get wrong.
+
+**It is inert unless Claude Code is actually on screen.** These patterns
+would eat legitimate output elsewhere — a line of prose reading
+`(see above)`, a bare path, a lone `$`. So the filter sleeps until it sees
+Claude Code's mode line, which that program redraws constantly, and sleeps
+again twenty seconds after it stops appearing. Nothing needs to know a pid
+or a session id.
+
+The spinner is matched by **shape** — one capitalised word ending in an
+ellipsis, optionally with an elapsed time — rather than by listing the
+verbs, because Cogitating, Polishing, Hyperspacing and Running are a long
+and changing set. A verb never seen before is still caught.
+
+On a real captured screen the filter took 21 utterances down to 12, and
+the dozen that remain are the build output, the progress readings and the
+warning — the things actually worth hearing.
+
 ## Known limits
 
 1. **A full-screen program is noisy.** This reads what the terminal says,
@@ -230,6 +264,10 @@ would stop new output arriving while you went on hearing the backlog.
    read before the redraw check kicks in.
 3. **Two progress shapes are tracked separately**, up to sixteen. More
    than that and the oldest are forgotten.
+4. **Claude Code's session title is not filtered.** It is arbitrary text —
+   yours is the name you gave the session — so there is no pattern for it.
+   It changes rarely, so the repaint suppression means you hear it once
+   rather than repeatedly.
 
 ## What it does not do
 
