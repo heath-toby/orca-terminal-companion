@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from typing import Any
 
@@ -47,7 +47,13 @@ from .monitor import (
 )
 from .output import DEFAULT_MAX_CHARACTERS
 from .reader import Reader, ReaderSettings
-from .regions import Region, RegionSet
+from .regions import (
+    Region,
+    RegionSet,
+    describe_span,
+    line_index_for_offset,
+    region_from_marks,
+)
 from .watcher import TerminalWatcher
 
 _NAMESPACE = gsettings_registry.GSettingsRegistry.sanitize_gsettings_path(
@@ -84,7 +90,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.0.0"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.1.0"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
@@ -118,6 +124,8 @@ class TerminalCompanion(Extension):
         self._reader: Reader | None = None
         self._watcher: TerminalWatcher | None = None
         self._regions = RegionSet()
+        #: The first line of an area being marked, or None.
+        self._pending_mark: int | None = None
 
     # --- settings ---
 
@@ -256,6 +264,9 @@ class TerminalCompanion(Extension):
                     "Be quiet until the next keypress", self._quiet),
             command("terminalCompanionWatchLine", "w",
                     "Watch the terminal's last line for changes", self._watch_last_line),
+            command("terminalCompanionMarkArea", "b",
+                    "Mark the start, then the end, of an area to watch",
+                    self._mark_area),
             command("terminalCompanionListRegions", "e",
                     "List the watched regions", self._list_regions),
             command("terminalCompanionClearRegions", "t",
@@ -288,9 +299,29 @@ class TerminalCompanion(Extension):
     def _watch_last_line(self, _script=None, _event=None) -> bool:
         """Watch the focused terminal's last line -- usually its status line."""
 
-        from orca import focus_manager
-        from orca.ax_object import AXObject
-        from orca.ax_text import AXText
+        lines = self._terminal_lines()
+        if lines is None:
+            self._say("Not in a terminal")
+            return True
+        if not lines:
+            self._say("The terminal is empty")
+            return True
+        name = f"line {len(lines)}"
+        self._regions.add(Region(name, len(lines) - 1, -1), lines)
+        self._say(f"Watching {name}")
+        return True
+
+    def _review_line_index(self) -> int | None:
+        """Which line of the focused terminal the review cursor is on.
+
+        None when it cannot be determined, and the caller says why rather
+        than guessing: marking the wrong line would be worse than refusing.
+
+        Flat review must already be running. `get_or_create_context` will
+        *build* a context when it cannot reuse one, which rebuilds the
+        review model -- so it is only called once `is_active()` says there
+        is a live one to return.
+        """
 
         try:
             import gi
@@ -298,37 +329,112 @@ class TerminalCompanion(Extension):
             gi.require_version("Atspi", "2.0")
             from gi.repository import Atspi
 
+            from orca import flat_review_presenter, focus_manager
+            from orca.ax_object import AXObject
+            from orca.ax_text import AXText
+
+            presenter = flat_review_presenter.get_presenter()
+            if not presenter.is_active():
+                return None
+
             obj = focus_manager.get_manager().get_locus_of_focus()
             if obj is None or AXObject.get_role(obj) != Atspi.Role.TERMINAL:
-                self._say("Not in a terminal")
-                return True
-            lines = (AXText.get_all_text(obj) or "").split("\n")
-            # A terminal's accessible text usually ends in a newline, which
-            # leaves a phantom empty last line. Watching it means watching
-            # nothing: extract returns "" every time, the region never
-            # reports, and it is announced one line lower than it is.
-            while lines and not lines[-1].strip():
-                lines.pop()
-            if not lines:
-                self._say("The terminal is empty")
-                return True
+                return None
+
+            context = presenter.get_or_create_context()
+
+            # The offset is into whatever flat review is *reviewing*, which
+            # is not necessarily the focused terminal -- review can be
+            # moved into a menu bar or the window title. Converting that
+            # offset against the terminal's text would mark a wrong line
+            # and say nothing about it, so the two must be the same object.
+            reviewed = context.get_current_object()
+            if reviewed is None or reviewed != obj:
+                return None
+
+            offset = context.get_current_line_start_offset()
+            if offset is None:
+                # The line is not a single text zone, so there is no offset
+                # to convert. Refuse rather than mark something arbitrary.
+                return None
+            return line_index_for_offset(AXText.get_all_text(obj) or "", offset)
         except Exception as error:  # pylint: disable=broad-exception-caught
-            log.debug(f"_watch_last_line: {type(error).__name__}: {error}")
-            self._say("Could not read the terminal")
+            log.debug(f"_review_line_index: {type(error).__name__}: {error}")
+            return None
+
+    def _mark_area(self, _script=None, _event=None) -> bool:
+        """Mark the start of an area, then its end, and watch what is between.
+
+        Two presses rather than two keys: the first marks, the second
+        closes. Pressing twice on the same line watches that one line,
+        which is the common case.
+        """
+
+        line = self._review_line_index()
+        if line is None:
+            self._say(
+                "Move flat review to the line first, inside a terminal"
+            )
             return True
 
-        name = f"line {len(lines)}"
-        self._regions.add(Region(name, len(lines) - 1, -1), lines)
+        if self._pending_mark is None:
+            self._pending_mark = line
+            self._say(f"Start marked at line {line + 1}")
+            return True
+
+        first, self._pending_mark = self._pending_mark, None
+        name = describe_span(first, line)
+        lines = self._terminal_lines() or []
+        # Absolute line indices, deliberately. Anchoring a bottom-edge
+        # mark to "the end" was tried and reverted: it turns a one-line
+        # mark into a growing range, so marking the status line and then
+        # letting the screen grow reported "status: ok\nstatus: busy".
+        # A mark means the lines that were pointed at. "The last line,
+        # whatever it is" is what the Orca+Ctrl+W preset is for.
+        self._regions.add(region_from_marks(name, first, line), lines)
         self._say(f"Watching {name}")
         return True
 
+    @staticmethod
+    def _terminal_lines() -> list[str] | None:
+        """The focused terminal's text as lines, trailing blanks removed."""
+
+        try:
+            import gi
+
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi
+
+            from orca import focus_manager
+            from orca.ax_object import AXObject
+            from orca.ax_text import AXText
+
+            obj = focus_manager.get_manager().get_locus_of_focus()
+            if obj is None or AXObject.get_role(obj) != Atspi.Role.TERMINAL:
+                return None
+            lines = (AXText.get_all_text(obj) or "").split("\n")
+            while lines and not lines[-1].strip():
+                lines.pop()
+            return lines
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"_terminal_lines: {type(error).__name__}: {error}")
+            return None
+
     def _list_regions(self, _script=None, _event=None) -> bool:
         described = self._regions.describe_all()
-        self._say("; ".join(described) if described else "No regions are being watched")
+        parts = list(described)
+        if self._pending_mark is not None:
+            parts.append(f"start marked at line {self._pending_mark + 1}, waiting for the end")
+        self._say("; ".join(parts) if parts else "No regions are being watched")
         return True
 
     def _clear_regions(self, _script=None, _event=None) -> bool:
         count = len(self._regions.names())
+        had_mark = self._pending_mark is not None
+        self._pending_mark = None
         self._regions.clear()
-        self._say(f"Stopped watching {count} region{'' if count == 1 else 's'}")
+        message = f"Stopped watching {count} region{'' if count == 1 else 's'}"
+        if had_mark:
+            message += ", and dropped the pending mark"
+        self._say(message)
         return True

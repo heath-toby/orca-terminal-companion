@@ -16,7 +16,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from terminal_companion.regions import Region, RegionSet
+from terminal_companion.regions import (
+    Region,
+    RegionSet,
+    describe_span,
+    line_index_for_offset,
+    region_from_marks,
+)
 
 rows, fails = [], 0
 
@@ -137,6 +143,55 @@ check("adding the same name twice replaces rather than duplicates",
 check("descriptions come back for the list command",
       RegionSet(regions={"a": Region("a", 0, 0)}).describe_all(),
       ["a: line 1"])
+
+# --- marking an area with the review cursor ---------------------------------
+# Flat review reports a position as an offset into the accessible's text; a
+# region is addressed by line. These rows pin the conversion, including the
+# cases that would silently mark the wrong line.
+
+TEXT = "alpha\nbeta\ngamma\ndelta"
+
+check("offset 0 is line 0", line_index_for_offset(TEXT, 0), 0)
+check("an offset inside the first line is line 0",
+      line_index_for_offset(TEXT, 3), 0)
+check("the offset just after the first newline is line 1",
+      line_index_for_offset(TEXT, 6), 1)
+check("an offset inside the third line is line 2",
+      line_index_for_offset(TEXT, 12), 2)
+check("the last offset is the last line",
+      line_index_for_offset(TEXT, len(TEXT)), 3)
+check("an offset past the end clamps to the last line",
+      line_index_for_offset(TEXT, 9999), 3)
+check("a negative offset clamps to the first line",
+      line_index_for_offset(TEXT, -5), 0)
+check("empty text is line 0", line_index_for_offset("", 10), 0)
+check("the newline character itself belongs to the line it ends",
+      line_index_for_offset(TEXT, 5), 0)
+
+check("two marks top-down span those lines",
+      region_from_marks("a", 2, 5), Region("a", 2, 5))
+check("two marks bottom-up span the same lines",
+      region_from_marks("a", 5, 2), Region("a", 2, 5))
+check("marking the same line twice is a one-line region",
+      region_from_marks("a", 3, 3), Region("a", 3, 3))
+check("a marked region is full width",
+      (region_from_marks("a", 1, 2).first_column,
+       region_from_marks("a", 1, 2).last_column), (0, -1))
+
+check("one line describes as one line", describe_span(4, 4), "line 5")
+check("a span describes as a range", describe_span(1, 3), "lines 2 to 4")
+check("and reads the same marked bottom-up", describe_span(3, 1), "lines 2 to 4")
+
+# End to end: mark two lines of a real-looking screen, then change one.
+screen = ["build log", "compiling", "[####----] 40%", "status: ok"]
+marked = region_from_marks(describe_span(2, 2), 2, 2)
+watch = RegionSet()
+watch.add(marked, screen)
+check("a marked progress line reports when it advances",
+      watch.changes(["build log", "compiling", "[########] 80%", "status: ok"]),
+      [("line 3", "[########] 80%")])
+check("and not when something else changes",
+      watch.changes(["build log", "CHANGED", "[########] 80%", "status: ok"]), [])
 
 width = max(len(r[0]) for r in rows)
 print()

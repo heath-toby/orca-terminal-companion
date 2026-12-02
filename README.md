@@ -53,8 +53,38 @@ would shadow one of Orca's commands.
 1. `Orca+Ctrl+R` — toggle reading new terminal output
 2. `Orca+Ctrl+Q` — be quiet until the next keypress
 3. `Orca+Ctrl+W` — watch the terminal's last line
-4. `Orca+Ctrl+E` — list the watched regions
-5. `Orca+Ctrl+T` — stop watching every region
+4. `Orca+Ctrl+B` — mark the start, then the end, of an area to watch
+5. `Orca+Ctrl+E` — list the watched regions, and any pending mark
+6. `Orca+Ctrl+T` — stop watching every region, and drop a pending mark
+
+### Marking an area
+
+Move flat review to the first line and press `Orca+Ctrl+B`; move to the
+last line and press it again. Pressing it twice on the same line watches
+that one line, which is the common case. Marking bottom-up works as well
+as top-down. `Orca+Ctrl+E` tells you if a start is marked and waiting.
+
+Flat review has to be running, and it has to be reviewing the terminal
+itself — if review has been moved into a menu bar or the window title,
+marking refuses and says so, because its line offsets are relative to
+whatever is being reviewed and converting them against the terminal's text
+would silently mark the wrong line.
+
+**A region is a screen position, not a piece of content.** AT-SPI exposes
+only the visible screen, so "line 12" means "the twelfth row of the
+terminal". That is exactly right for a status line, a build percentage or a
+clock, which stay put while their text changes — and it is *not* what you
+want for a line of output that will scroll away, because the region then
+watches whatever row that becomes.
+
+Marks keep the lines you pointed at. Anchoring a bottom-edge mark to
+"whatever the last line is" was tried and reverted: it turns a one-line
+mark into a growing range, so marking the status line and letting the
+screen grow reported two lines joined together. `Orca+Ctrl+W` is the preset
+for "the last line, whatever it is".
+
+Regions can only be cleared all at once. With one or two being watched at a
+time that has not been worth more keys.
 
 ## Install
 

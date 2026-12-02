@@ -20,6 +20,40 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def line_index_for_offset(text: str, offset: int) -> int:
+    """Which line of ``text`` the character at ``offset`` falls on, from 0.
+
+    Flat review reports a position as an offset into the accessible's text,
+    while a region is addressed by line. Counting the newlines before the
+    offset converts one to the other. An offset past the end lands on the
+    last line rather than raising, because a region marked a moment ago
+    should survive the screen having moved on.
+    """
+
+    if offset <= 0 or not text:
+        return 0
+    return text.count("\n", 0, min(offset, len(text)))
+
+
+def region_from_marks(name: str, first: int, second: int) -> "Region":
+    """A whole-width region spanning two marked lines, in either order.
+
+    Marking bottom-up is as natural as top-down when you are moving a
+    review cursor, so the two marks are sorted rather than trusted.
+    """
+
+    return Region(name, min(first, second), max(first, second))
+
+
+def describe_span(first: int, second: int) -> str:
+    """How to name a region spanning two marked lines, for speech."""
+
+    low, high = min(first, second), max(first, second)
+    if low == high:
+        return f"line {low + 1}"
+    return f"lines {low + 1} to {high + 1}"
+
+
 @dataclass(frozen=True)
 class Region:
     """A rectangle of a terminal's character grid, inclusive at both ends.

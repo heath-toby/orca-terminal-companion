@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.1.0
+
+**Marking an area to watch**, on `Orca+Ctrl+B`. The region engine always
+supported arbitrary rectangles — line and column ranges, clamped across a
+resize — but the only command wired to it watched the last line, so the
+capability was unreachable. Toby noticed.
+
+Move flat review to the first line, press the key, move to the last line,
+press it again. Twice on one line watches that line. Bottom-up works.
+`Orca+Ctrl+E` reports a pending mark; `Orca+Ctrl+T` drops one.
+
+Two things found while reviewing it:
+
+1. Flat review's line offsets are relative to **whatever is being
+   reviewed**, which is not necessarily the focused terminal — review can
+   be moved into a menu bar or the window title. Converting such an offset
+   against the terminal's text marks a wrong line and says nothing about
+   it, so the reviewed object is now checked against the terminal and
+   marking refuses when they differ.
+2. Anchoring a bottom-edge mark to "whatever the last line is" was tried
+   and reverted. It turns a one-line mark into a growing range: marking the
+   status line and letting the screen grow reported `status: ok` and
+   `status: busy` joined together. A mark now means the lines that were
+   pointed at, and `Orca+Ctrl+W` remains the preset for the moving last
+   line.
+
+333 test rows.
+
 ## 1.0.0
 
 First release. Reads a graphical terminal the way a console screen reader
