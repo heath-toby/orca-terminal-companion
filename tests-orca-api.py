@@ -102,6 +102,97 @@ check("the presentation manager has interrupt_presentation",
                    "interrupt_presentation"), True)
 
 
+def _bind_fails(fn, count, **kw):
+    """True if binding that many positional arguments raises."""
+    import inspect as _i
+    try:
+        _i.signature(fn).bind(*([object()] * count), **kw)
+        return False
+    except TypeError:
+        return True
+
+
+# --- can the calls actually be made, not just found ------------------------
+# The gap that let flat review break. Every row above asks whether a name
+# exists, and every one of them passed while flat review was inoperative:
+# ``FlatReviewPresenter.get_or_create_context`` was still there, it had simply
+# stopped having a default for ``script`` (and made ``is_panning``
+# keyword-only, which broke terminal_scroll_review.py the same day). Existence
+# is not callability, so these bind the real call shapes against the installed
+# Orca.
+
+import inspect  # noqa: E402
+
+# flat_review_presenter first: importing orca.flat_review before it raises
+# "partially initialized module ... has no attribute 'Context'", because the
+# presenter is instantiated at import time and reaches back into flat_review.
+from orca import flat_review_presenter as _frp  # noqa: E402
+from orca import focus_manager as _fm  # noqa: E402
+from orca import input_event_manager as _iem  # noqa: E402
+from orca import presentation_manager as _pm  # noqa: E402
+from orca import script_manager as _sm  # noqa: E402
+from orca.ax_object import AXObject as _AXObject  # noqa: E402
+from orca.ax_text import AXText as _AXText  # noqa: E402
+
+_FRP = _frp.FlatReviewPresenter
+_PM = _pm.PresentationManager
+_IEM = _iem.InputEventManager
+_FM = _fm.FocusManager
+_SMgr = _sm.ScriptManager
+
+#: (label, callable, positional count including self, keywords) -- one row per
+#: call site in this add-on.
+_CALL_SITES = [
+    ("presenter.get_or_create_context(script)", _FRP.get_or_create_context, 2, {}),
+    ("presenter.is_active()", _FRP.is_active, 1, {}),
+    ("script_manager.get_active_script()", _SMgr.get_active_script, 1, {}),
+    ("script_manager.get_default_script()", _SMgr.get_default_script, 1, {}),
+    ("focus_manager.get_locus_of_focus()", _FM.get_locus_of_focus, 1, {}),
+    ("presentation_manager.present_message(message)", _PM.present_message, 2, {}),
+    ("presentation_manager.speak_message(message, voice_type)", _PM.speak_message, 3, {}),
+    ("presentation_manager.interrupt_presentation(kill_flash=False)",
+     _PM.interrupt_presentation, 1, {"kill_flash": False}),
+    ("input_event_manager.last_event_was_keyboard()", _IEM.last_event_was_keyboard, 1, {}),
+    ("AXText.get_all_text(obj)", _AXText.get_all_text, 1, {}),
+    ("AXText.get_substring(obj, start, end)", _AXText.get_substring, 3, {}),
+    ("AXObject.get_role(obj)", _AXObject.get_role, 1, {}),
+]
+
+_uncallable = []
+for _label, _fn, _count, _kw in _CALL_SITES:
+    try:
+        inspect.signature(_fn).bind(*([object()] * _count), **_kw)
+    except TypeError as _error:
+        _uncallable.append(f"{_label}: {_error}")
+
+check("every Orca call this add-on makes can actually be made", _uncallable, [])
+check("the call sites were really checked, not an empty list",
+      len(_CALL_SITES) > 10, True)
+
+# Named, because this is the one that was inoperative and silent about it.
+check("get_or_create_context needs a script and is given one",
+      "script" in inspect.signature(_FRP.get_or_create_context).parameters, True)
+check("...and calling it with none would fail, which is why it is passed",
+      _bind_fails(_FRP.get_or_create_context, 1), True)
+
+# Derived from this add-on's own source, not a hand-kept list, so dropping the
+# argument again fails here rather than in flat review.
+import ast as _ast  # noqa: E402
+import pathlib as _pathlib  # noqa: E402
+
+_argless_context_calls = []
+for _path in sorted(_pathlib.Path(__file__).parent.glob("terminal_companion/*.py")):
+    for _node in _ast.walk(_ast.parse(_path.read_text())):
+        if (isinstance(_node, _ast.Call)
+                and isinstance(_node.func, _ast.Attribute)
+                and _node.func.attr == "get_or_create_context"
+                and not _node.args
+                and not _node.keywords):
+            _argless_context_calls.append(f"{_path.name}:{_node.lineno}")
+
+check("no call here asks for a flat review context without a script",
+      _argless_context_calls, [])
+
 # --- the rest of the surface Polyglot patches or reads ---------------------
 
 check("EventUtilities.get_text_event_reason exists",

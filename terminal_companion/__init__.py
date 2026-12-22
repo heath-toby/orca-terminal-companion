@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.6.1"
+__version__ = "1.6.2"
 
 from typing import Any
 
@@ -103,7 +103,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.6.1"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.6.2"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
@@ -396,7 +396,7 @@ class TerminalCompanion(Extension):
             gi.require_version("Atspi", "2.0")
             from gi.repository import Atspi
 
-            from orca import flat_review_presenter, focus_manager
+            from orca import flat_review_presenter, focus_manager, script_manager
             from orca.ax_object import AXObject
             from orca.ax_text import AXText
 
@@ -408,7 +408,16 @@ class TerminalCompanion(Extension):
             if obj is None or AXObject.get_role(obj) != Atspi.Role.TERMINAL:
                 return None
 
-            context = presenter.get_or_create_context()
+            # The script has to be handed over now. It used to default to
+            # None -- ``get_or_create_context(script=None, is_panning=False)``
+            # -- and upstream made it required, so calling this with no
+            # arguments became "missing a required argument: 'script'". Flat
+            # review is already active by this point, so the context exists
+            # and the script only has to satisfy the parameter.
+            script = script_manager.get_manager().get_active_script()
+            if script is None:
+                script = script_manager.get_manager().get_default_script()
+            context = presenter.get_or_create_context(script)
 
             # The offset is into whatever flat review is *reviewing*, which
             # is not necessarily the focused terminal -- review can be

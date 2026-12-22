@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.6.2
+
+**Fixes marking the reviewed line on Orca master.** Orca made
+`FlatReviewPresenter.get_or_create_context`'s `script` argument required --
+it used to default to `None` -- so calling it with no arguments raised
+`TypeError: missing a required argument: 'script'`. This add-on now passes the
+active script, falling back to the default script.
+
+**The guard that should have caught it was asking the wrong question.**
+`tests-orca-api.py` checked that each Orca name *exists*, and every row passed
+while this was broken: `get_or_create_context` was still there, it had simply
+stopped being callable the way it was being called. Existence is not
+callability. Every Orca call this add-on makes is now bound against the
+installed Orca, and the flat review call is additionally checked against this
+add-on's own source, so dropping the argument fails the suite rather than flat
+review.
+
+**A rotted double-read guard, repaired.** `tests-double-read.py` derived
+Orca's spoken-insertion reasons by scanning `scripts/default.py` for
+`reason_messages` and `silent_reasons`. Orca renamed them to
+`_INSERTION_DESCRIPTIONS` and `_SILENT_INSERTION_REASONS` and moved them to
+class attributes, with the logic unchanged. The scan found neither, reported
+no reasons at all, and the load-bearing row -- "every reason Orca speaks is
+skipped here" -- was passing against an empty set. It now accepts both
+spellings and fails if it finds no table at all. The skip-list itself was
+still correct, which the repaired guard confirms.
+
 ## 1.6.1
 
 **Output was being read twice.** Orca does speak some command output, and

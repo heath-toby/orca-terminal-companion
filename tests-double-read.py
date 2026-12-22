@@ -85,17 +85,26 @@ def orca_reason_sets() -> tuple[set[str], set[str]]:
         for target in targets:
             if not isinstance(target, ast.Name) or node.value is None:
                 continue
-            if target.id == "reason_messages":
+            # Both spellings. Orca renamed these -- ``reason_messages`` ->
+            # ``_INSERTION_DESCRIPTIONS`` and ``silent_reasons`` ->
+            # ``_SILENT_INSERTION_REASONS``, moved from locals to class
+            # attributes -- with the logic unchanged: a reason with a
+            # description is spoken unless it is also in the silent tuple.
+            # Looking for one spelling only is what rotted this guard; it
+            # found nothing, reported no reasons at all, and would have
+            # happily passed the load-bearing row below on an empty set.
+            if target.id in ("reason_messages", "_INSERTION_DESCRIPTIONS"):
                 spoken |= names_in(node.value)
-            elif target.id == "silent_reasons":
+            elif target.id in ("silent_reasons", "_SILENT_INSERTION_REASONS"):
                 silent |= names_in(node.value)
     return spoken, silent
 
 
 SPOKEN, SILENT = orca_reason_sets()
 
-check("Orca's reason_messages was found in its source", len(SPOKEN) > 0, True)
-check("and its silent_reasons too", len(SILENT) > 0, True)
+check("Orca's insertion-description table was found in its source",
+      len(SPOKEN) > 0, True)
+check("and its silent-insertion reasons too", len(SILENT) > 0, True)
 
 # The load-bearing row. Anything Orca speaks, we must not.
 speaks = SPOKEN - SILENT
