@@ -102,6 +102,26 @@ CLAIM_SECONDS = 1.0
 SPINNER_POLL_MS = 150
 
 
+def _event_utilities():
+    """Orca's text-event classifier class, wherever this Orca keeps it.
+
+    Orca 52 has it as ``event_utilities.EventUtilities``. The 51 releases
+    have the same class, with the same methods, as
+    ``ax_utilities_event.AXUtilitiesEvent``. Nothing else this add-on
+    calls differs between the two, so this is the whole of what running
+    on a released Orca takes.
+    """
+
+    try:
+        from orca.event_utilities import EventUtilities
+
+        return EventUtilities
+    except ImportError:
+        from orca.ax_utilities_event import AXUtilitiesEvent
+
+        return AXUtilitiesEvent
+
+
 class TerminalWatcher:
     """Watches terminals and speaks what the reader decides to say."""
 
@@ -317,7 +337,7 @@ class TerminalWatcher:
         """Whether Orca speaks this already, or it is the reader's own typing."""
 
         try:
-            from orca.event_utilities import EventUtilities
+            EventUtilities = _event_utilities()
 
             reason = EventUtilities.get_text_event_reason(event)
             if getattr(reason, "name", "") in _SKIPPED_REASON_NAMES:
@@ -562,7 +582,7 @@ class TerminalWatcher:
             return
         try:
             from orca.enums import TextEventReason
-            from orca.event_utilities import EventUtilities
+            EventUtilities = _event_utilities()
 
             original = EventUtilities._get_text_insertion_event_reason
             unpresentable = TextEventReason.AUTO_INSERTION_UNPRESENTABLE

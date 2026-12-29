@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.1
+
+**Meant to run on released Orca (51) as well as 52.** Every Orca call this
+add-on makes was compared, by reading the source, between the 51.2 release
+and Orca's development branch. One differs: the class that classifies text
+events is `event_utilities.EventUtilities` in 52 and
+`ax_utilities_event.AXUtilitiesEvent` in 51 -- the same class, with the
+same methods and the same Return rule, under another name. The add-on now
+takes whichever is there.
+
+Checked against 51.2's source, not on a running 51.2.
+
 ## 1.8.0
 
 **Sounds in place of speech**, for the three things a terminal says most

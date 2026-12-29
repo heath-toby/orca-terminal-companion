@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Install Terminal Companion as an Orca 52 user extension.
+# Install Terminal Companion as an Orca user extension (Orca 51 or later).
 #
 # Orca hashes every file in the package and compares the hashes at startup,
 # so the extension must be approved after every install. The debug log is

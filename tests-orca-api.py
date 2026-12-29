@@ -195,10 +195,16 @@ check("no call here asks for a flat review context without a script",
 
 # --- the rest of the surface Polyglot patches or reads ---------------------
 
+# Orca 52 keeps the classifier in event_utilities; the 51 releases keep the
+# same class in ax_utilities_event. The add-on accepts either.
+CLASSIFIER = (("orca.event_utilities", "EventUtilities")
+              if has("orca.event_utilities", "EventUtilities")
+              else ("orca.ax_utilities_event", "AXUtilitiesEvent"))
+check("the classifier class is found under one of its two names",
+      has(*CLASSIFIER), True)
 check("EventUtilities._get_text_insertion_event_reason exists -- wrapped to "
       "keep Orca from reading spinner frames",
-      has("orca.event_utilities", "EventUtilities",
-          "_get_text_insertion_event_reason"), True)
+      has(*CLASSIFIER, "_get_text_insertion_event_reason"), True)
 check("TextEventReason.AUTO_INSERTION_UNPRESENTABLE exists",
       has("orca.enums", "TextEventReason", "AUTO_INSERTION_UNPRESENTABLE"), True)
 check("AXText.get_line_at_offset exists -- a redrawn line is read back whole",
@@ -211,7 +217,7 @@ check("the default script has update_braille -- asked for when Orca is "
       "overruled",
       has("orca.scripts.default", "Script", "update_braille"), True)
 check("EventUtilities.get_text_event_reason exists",
-      has("orca.event_utilities", "EventUtilities", "get_text_event_reason"), True)
+      has(*CLASSIFIER, "get_text_event_reason"), True)
 check("the Extension base class exists",
       has("orca.extension", "Extension"), True)
 check("ExtensionPreference exists",

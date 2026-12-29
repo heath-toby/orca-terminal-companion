@@ -12,7 +12,7 @@ cause -- "DEFAULT: Not speaking inserted string due to lack of cause". The
 repaints Orca *does* present (arrowing through history, paging in a pager)
 are left to it; this add-on speaks the rest.
 
-Orca 52 user extension. Install to $XDG_DATA_HOME/orca/extensions/ and
+Orca user extension, for Orca 51 and later. Install to $XDG_DATA_HOME/orca/extensions/ and
 approve with ``orca --approve-extension terminal_companion``; Orca re-checks
 the hash of every file in the package on each start, so re-approve after
 editing. The debug log lives outside the package for exactly that reason --
@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.8.0"
+__version__ = "1.8.1"
 
 from typing import Any
 
@@ -106,7 +106,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.8.0"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.8.1"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
