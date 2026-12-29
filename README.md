@@ -48,6 +48,19 @@ is terminal **repaints** — arrowing through shell history, paging in
    sound instead of a word: the file plays for as long as the spinner
    turns and stops when it does. See [A sound for a spinner](#a-sound-for-a-spinner).
 
+7. **Progress you can hear.** A confirmed bar plays a short note whose pitch
+   rises with the percentage, and speaks the figure at each quarter. Also
+   for build steps that never redraw, such as ninja's `[25/109]`.
+8. **A heartbeat for a flood.** A command that will not stop talking -- a
+   compilation -- is read for its first few seconds and then gives way to
+   a soft tick every few seconds, with errors still spoken and its last
+   lines read when it ends.
+9. **emerge's jobs line as sounds.** A job starting, a job built and
+   waiting to merge, a job complete and a job failed each have their own
+   sound, in place of a line of numbers read every two seconds.
+
+See [Sounds in place of speech](#sounds-in-place-of-speech).
+
 ## Keys
 
 All with the Orca modifier. These were checked free against Orca's own
@@ -328,6 +341,89 @@ says "and more"; the terminal still has the whole thing on screen.
 always exits 0 — a broken accessibility helper that stops Claude Code
 working would be worse than one that says nothing.
 
+### Sounds in place of speech
+
+Six short cues, synthesised by the add-on so there is nothing to ship or
+license, each a different *shape* of sound so that none has to be learned
+by pitch alone. `python3 demo-sounds.py` plays them all, naming each first.
+
+1. **Progress** -- one plucked note. Its pitch rises two octaves from
+   nothing to done, so a quarter of a bar is a clear step.
+2. **Job complete** -- a bell, longer and brighter. Its pitch follows how
+   far the whole merge is.
+3. **Job started** -- two quick notes going up.
+4. **Job waiting to merge** -- the same note twice.
+5. **Job failed** -- a low double buzz, and the count is spoken as well: a
+   failure is the one thing never left to a sound alone.
+6. **Tick** -- a soft low tock.
+
+Deliberately not Orca's own progress beep: a bar in a terminal and a bar in
+a dialog are found in different places and should not sound alike.
+
+**Progress.** *How progress is announced* chooses between a note with the
+figure spoken at each quarter (the default), the figure alone, or both.
+Notes are thinned to a few a second, since a bar can redraw thirty times a
+second and a note for each is a buzz.
+
+**A redraw arrives as a fragment, so the line is read back.** A terminal
+reports an in-place change as the characters that changed, not the line. A
+bar going from 70 to 100 per cent arrives as `###] 10` -- no percent sign,
+and not even the right number. So for a change that contains a digit or a
+bar character, the whole line is read back from the screen, and that is
+what is judged. Before this, a bar was recognised only when its changing
+part happened to contain everything.
+
+**Build steps.** `[25/109] Compiling foo.c` is progress that never redraws:
+each step is a new line naming a different file, so no two share a shape.
+What they share is the counter, so a line that *begins* with `[n/total]` or
+`[ n%]` is tracked by that, and a build's steps become a rising line of
+notes instead of a hundred lines of speech.
+
+**The heartbeat.** A command becomes a flood once it has printed more than
+thirty lines, over at least three seconds, at two lines a second or more.
+All three, because any one alone is ordinary: `ls` of a big directory is
+many lines in an instant, `ping` is a line a second for ever, and both
+should be read. From then on:
+
+1. nothing is read, and a tick sounds every few seconds while output keeps
+   arriving -- so silence means the command itself has gone quiet;
+2. a line that looks like an error still breaks through;
+3. when the prompt returns, the last three lines are read -- the end of a
+   build is where it says how it went -- and then "finished";
+4. four seconds of silence ends the flood, and what follows is read.
+
+It never engages inside Claude Code, where a long reply is many lines over
+many seconds too and is the one thing worth hearing in full.
+
+**emerge.** With `--jobs`, Portage rewrites one line:
+`Jobs: 2 of 5 complete, 1 running, 1 failed, 1 merge wait`. Each count
+going up is an event, and each event has its sound. Starts are not
+something Portage counts, so they are worked out: every job that has begun
+is running, waiting, complete or failed, and that total only grows.
+Portage also redraws the line the moment "complete" changes and corrects
+"running" a moment later, so one reading in two is a state that never
+existed; a high-water mark makes that a start announced slightly early
+rather than one that never happened. The count is spoken at each quarter
+of the merge.
+
+### Who reads a command's output
+
+Orca treats any visible text arriving in a terminal as worth presenting
+when the last key pressed was Return, however long ago. So from the moment
+a command is run until another key is pressed, Orca reads everything it
+prints -- which is why a build had to be silenced by hand, and why nothing
+above could work while Orca was the one reading.
+
+With *Read a command's output here rather than leaving it to Orca after
+Enter* on (the default) and autoread on, Orca's insertion classifier is
+wrapped so that such output is this add-on's to read instead, through the
+same filters as everything else. Tab completion, history recall, typing
+and anything outside a terminal remain Orca's. Switch the setting off and
+Orca reads after Enter exactly as it did.
+
+Silencing Orca this way also skips its braille refresh for that insertion,
+so the refresh is asked for explicitly each time Orca is overruled.
+
 ### A sound for a spinner
 
 Set **Sound file to play while a spinner is spinning** in the preferences
@@ -359,8 +455,8 @@ its own it reads a spinner aloud frame by frame for as long as the command
 runs. With a sound chosen, Orca's insertion classifier is wrapped to
 overrule that verdict for a spinner frame, and only for that: typing, real
 output and everything outside a terminal are answered by Orca as before.
-It is the one place this add-on patches Orca, and with no sound chosen it
-does nothing.
+It goes through the same wrapper described under
+[Who reads a command's output](#who-reads-a-commands-output).
 
 **VTE misreports spinners drawn outside ASCII**, which is why this reads
 the screen. It compares the old and new contents as bytes, and two braille
@@ -408,6 +504,11 @@ can be checked without it: that everything compiles, that the installer
 scripts are valid shell, and that the Stop hook exits 0 whatever it is fed,
 which is the one failure that would break Claude Code rather than merely
 this add-on.
+
+`tests-emerge.py` uses the readings a real terminal showed while Portage's
+own `JobStatusDisplay` drew them, half-updated ones included.
+`tests-cues.py` checks that every cue starts and ends at silence and drives
+the queueing player into a silent sink.
 
 `tests-spinner.py` replays insertions recorded from a real VTE terminal
 drawing three kinds of spinner, and `tests-sound.py` drives the player with

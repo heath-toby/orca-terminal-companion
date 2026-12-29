@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .progress import FILLED, EMPTY, Progress, announcement, detect
+from .progress import _BRACKETED, FILLED, EMPTY, Progress, announcement, detect
 
 #: Characters replaced when reducing a line to its shape: digits, runs of
 #: bar characters, and runs of whitespace.
@@ -63,7 +63,14 @@ def shape_of(line: str) -> str:
     different things do not.
     """
 
-    return _VARIABLE.sub("#", line.strip())
+    # A bracketed bar first, as one thing. Taken piece by piece, a bar
+    # with both fill and padding is two runs and a full one is a single
+    # run, so "[#######   ] 70%" and "[##########] 100%" came out as
+    # different shapes -- and the frame that says a bar has *finished*
+    # was the one frame never recognised as belonging to it. Found on a
+    # real terminal: every step of a bar sounded except the last.
+    line = _BRACKETED.sub("[\x01]", line.strip())
+    return _VARIABLE.sub("#", line)
 
 
 #: The shape used for every spinner. A spinner's whole signal is that its
@@ -72,6 +79,45 @@ def shape_of(line: str) -> str:
 #: makes the changing character the value instead, which is the right way
 #: round.
 _SPINNER_SHAPE = "\x00spinner"
+
+
+#: A build tool's step counter at the head of a line: ``[25/109]`` from
+#: ninja, ``[ 25%]`` from CMake's makefiles. These are progress that never
+#: redraws -- every step is a new line, and each names a different file,
+#: so no two share a shape and the redraw test above never fires. What
+#: they do share is the counter, so the counter *is* the shape: the same
+#: total with a different count is the same bar, one step on.
+_LEADING_COUNT = re.compile(r"^\s*\[\s*\d+\s*/\s*(\d+)\s*\]")
+_LEADING_PERCENT = re.compile(r"^\s*\[\s*\d{1,3}\s*%\s*\]")
+
+
+def progress_shape(line: str) -> str:
+    """The shape a progress line is tracked under."""
+
+    counted = _LEADING_COUNT.match(line)
+    if counted:
+        return f"\x00count/{counted.group(1)}"
+    if _LEADING_PERCENT.match(line):
+        return "\x00percent"
+    return shape_of(line)
+
+
+@dataclass(frozen=True)
+class Reading:
+    """A progress announcement that is due.
+
+    ``fraction`` is None for a spinner. ``milestone`` is true when the
+    figure itself is worth saying aloud even to someone following by
+    sound: the first reading of a bar, and each quarter it passes.
+    """
+
+    text: str
+    fraction: float | None
+    milestone: bool
+    #: Whether enough time and movement have passed to *say* it. A tone
+    #: is due far more often than a sentence is: a reading that is not
+    #: due is worth a note and not worth a word.
+    due: bool = True
 
 
 @dataclass
@@ -104,6 +150,12 @@ class ProgressMonitor:
     _last_announced: float | None = field(default=None, repr=False)
     _announced_fraction: dict = field(default_factory=dict, repr=False)
     _confirmed: set = field(default_factory=set, repr=False)
+    #: Minimum seconds between two progress notes.
+    tone_interval: float = 0.25
+    _last_tone: float | None = field(default=None, repr=False)
+    _toned_fraction: dict = field(default_factory=dict, repr=False)
+    #: The last quarter spoken, per shape. See :class:`Reading`.
+    _spoken_quarter: dict = field(default_factory=dict, repr=False)
 
     def reset(self) -> None:
         """Forget everything -- for a new terminal or a finished command."""
@@ -112,6 +164,9 @@ class ProgressMonitor:
         self._last_announced = None
         self._announced_fraction.clear()
         self._confirmed.clear()
+        self._spoken_quarter.clear()
+        self._last_tone = None
+        self._toned_fraction.clear()
 
     def is_progress_line(self, line: str) -> bool:
         """Whether this line belongs to a bar we have already confirmed.
@@ -123,10 +178,17 @@ class ProgressMonitor:
         if not self._confirmed:
             return False
         found = detect(line)
-        shape = _SPINNER_SHAPE if (found and found.kind == "spinner") else shape_of(line)
+        shape = (_SPINNER_SHAPE if (found and found.kind == "spinner")
+                 else progress_shape(line))
         return shape in self._confirmed
 
     def feed(self, line: str, now: float) -> str | None:
+        """What to say for ``line``, or None to stay quiet."""
+
+        reading = self.feed_reading(line, now)
+        return reading.text if reading is not None and reading.due else None
+
+    def feed_reading(self, line: str, now: float) -> Reading | None:
         """What to announce for ``line``, or None to stay quiet.
 
         None is the answer for the first sighting of anything, for a line
@@ -142,7 +204,7 @@ class ProgressMonitor:
             shape: str = _SPINNER_SHAPE
             value: object = line.strip()
         else:
-            shape = shape_of(line)
+            shape = progress_shape(line)
             value = found.fraction
 
         previous = self._seen.get(shape)
@@ -175,21 +237,64 @@ class ProgressMonitor:
             } or {shape}
         return self._announce(found, shape, now)
 
-    def _announce(self, found: Progress, shape: str, now: float) -> str | None:
-        """The announcement for a confirmed bar, if it is due."""
+    def _announce(self, found: Progress, shape: str, now: float) -> Reading | None:
+        """The announcement for a confirmed bar, if one is due."""
 
+        speech = self._speech_due(found, shape, now)
+        tone = self._tone_due(found, shape, now)
+        if not speech and not tone:
+            return None
+        if speech:
+            self._last_announced = now
+            self._announced_fraction[shape] = found.fraction
+        if tone:
+            self._last_tone = now
+            self._toned_fraction[shape] = found.fraction
+        return Reading(announcement(found), found.fraction,
+                       self._is_milestone(found, shape), speech)
+
+    def _speech_due(self, found: Progress, shape: str, now: float) -> bool:
         if (
             self._last_announced is not None
             and now - self._last_announced < self.announce_interval
         ):
-            return None
+            return False
         previous_fraction = self._announced_fraction.get(shape)
         if found.fraction is not None and previous_fraction is not None:
             moved = abs(found.fraction - previous_fraction) * 100
             # Always let the end through: finishing is worth hearing even
             # when the last step was a small one.
             if moved < self.announce_delta and found.fraction < 1.0:
-                return None
-        self._last_announced = now
-        self._announced_fraction[shape] = found.fraction
-        return announcement(found)
+                return False
+        return True
+
+    def _tone_due(self, found: Progress, shape: str, now: float) -> bool:
+        """Whether a note is due: far oftener than speech, but not per frame.
+
+        A bar can redraw thirty times a second. A note for each is a
+        buzz; a few a second is a rising line that can be followed.
+        """
+
+        if found.fraction is None:
+            return False
+        previous = self._toned_fraction.get(shape)
+        finishing = found.fraction >= 1.0 and (previous is None or previous < 1.0)
+        if finishing:
+            return True
+        if self._last_tone is not None and now - self._last_tone < self.tone_interval:
+            return False
+        return previous is None or abs(found.fraction - previous) * 100 >= 1.0
+
+    def _is_milestone(self, found: Progress, shape: str) -> bool:
+        """Whether this reading is the first of its bar or passes a quarter."""
+
+        if found.fraction is None:
+            return True
+        quarter = int(found.fraction * 4)
+        previous = self._spoken_quarter.get(shape)
+        self._spoken_quarter[shape] = quarter
+        if len(self._spoken_quarter) > _MAX_TRACKED_SHAPES:
+            self._spoken_quarter = {shape: quarter}
+        # A bar that has gone *down* is a new bar of the same shape -- the
+        # next file of a download -- and starts counting quarters afresh.
+        return previous is None or quarter > previous

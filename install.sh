@@ -23,7 +23,7 @@ if [ ! -d "$SOURCE_DIR" ]; then
     exit 1
 fi
 
-for module in output progress prompts monitor regions reader watcher spinner sound log __init__; do
+for module in output progress prompts monitor regions reader watcher spinner sound tones cues emerge log __init__; do
     if [ ! -f "$SOURCE_DIR/$module.py" ]; then
         error "Missing $module.py -- the package is incomplete."
         exit 1
@@ -61,6 +61,7 @@ cat <<EOF
 
   Settings: Orca Preferences -> Terminal Companion.
     To hear a sound while a spinner spins, choose a sound file there.
+  To hear the cues: python3 "$SCRIPT_DIR/demo-sounds.py"
   Debug log: $ORCA_DIR/terminal-companion/debug.log
     (set ORCA_TERMINAL_COMPANION_DEBUG=1 for the running Orca first)
 EOF

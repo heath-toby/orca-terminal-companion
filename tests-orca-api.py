@@ -201,6 +201,15 @@ check("EventUtilities._get_text_insertion_event_reason exists -- wrapped to "
           "_get_text_insertion_event_reason"), True)
 check("TextEventReason.AUTO_INSERTION_UNPRESENTABLE exists",
       has("orca.enums", "TextEventReason", "AUTO_INSERTION_UNPRESENTABLE"), True)
+check("AXText.get_line_at_offset exists -- a redrawn line is read back whole",
+      has("orca.ax_text", "AXText", "get_line_at_offset"), True)
+check("InputEventManager.last_event_was_return exists -- decides who reads "
+      "a command's output",
+      has("orca.input_event_manager", "InputEventManager",
+          "last_event_was_return"), True)
+check("the default script has update_braille -- asked for when Orca is "
+      "overruled",
+      has("orca.scripts.default", "Script", "update_braille"), True)
 check("EventUtilities.get_text_event_reason exists",
       has("orca.event_utilities", "EventUtilities", "get_text_event_reason"), True)
 check("the Extension base class exists",

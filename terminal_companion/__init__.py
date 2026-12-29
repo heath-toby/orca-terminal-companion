@@ -30,7 +30,7 @@ Public License for more details. You should have received a copy of it
 along with this program; if not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 from typing import Any
 
@@ -54,6 +54,9 @@ from .monitor import (
 )
 from .output import DEFAULT_MAX_CHARACTERS
 from .reader import (
+    PROGRESS_BEEP,
+    PROGRESS_BOTH,
+    PROGRESS_SPEAK,
     SPEECH_BATCH,
     SPEECH_LINE,
     SPEECH_QUEUE,
@@ -103,7 +106,7 @@ class TerminalCompanion(Extension):
         "Reads new terminal output as it arrives, announces progress bars drawn in "
         "text, says when a command has finished, and can watch part of the screen."
     )
-    VERSION = "1.7.0"  # keep in sync with __version__; read by AST, must be a literal
+    VERSION = "1.8.0"  # keep in sync with __version__; read by AST, must be a literal
     AUTHOR = "Toby Heath"
     WEBSITE = "https://github.com/heath-toby/orca-terminal-companion"
     GROUP_LABEL = "Terminal Companion"
@@ -113,6 +116,18 @@ class TerminalCompanion(Extension):
         ("autoread", "Read new terminal output as it arrives", True, Kind.BOOLEAN),
         ("focused_only", "Only read the terminal that has focus", True, Kind.BOOLEAN),
         ("speak_progress", "Announce progress bars drawn in text", True, Kind.BOOLEAN),
+        ("progress_mode", "How progress is announced", PROGRESS_BEEP, Kind.ENUM),
+        ("emerge_sounds", "Play sounds for emerge's jobs line instead of reading it",
+         True, Kind.BOOLEAN),
+        ("heartbeat",
+         "Tick instead of reading when a command floods the terminal", True,
+         Kind.BOOLEAN),
+        ("heartbeat_interval", "Seconds between ticks", 3.0, Kind.FLOAT),
+        ("sound_volume", "Volume of progress, job and tick sounds (percent)", 60,
+         Kind.INTEGER),
+        ("own_command_output",
+         "Read a command's output here rather than leaving it to Orca after Enter",
+         True, Kind.BOOLEAN),
         ("announce_finished", "Say when a command has finished", True, Kind.BOOLEAN),
         ("finished_after", "Only for commands that ran at least this long (seconds)",
          2.0, Kind.FLOAT),
@@ -185,6 +200,11 @@ class TerminalCompanion(Extension):
                 (ON_REPLY_ANNOUNCE, "Say that a reply has arrived"),
                 (ON_REPLY_READ, "Read the reply out"),
             ),
+            "progress_mode": (
+                (PROGRESS_BEEP, "A tone, and the figure at each quarter"),
+                (PROGRESS_SPEAK, "The figure, spoken"),
+                (PROGRESS_BOTH, "A tone and the figure"),
+            ),
             "speech_mode": (
                 (SPEECH_QUEUE, "Queue it, so nothing is cut off"),
                 (SPEECH_BATCH, "Let a new burst cut off the one before"),
@@ -212,6 +232,10 @@ class TerminalCompanion(Extension):
             finished_after=max(0.0, float(self.setting("finished_after"))),
             filter_claude_chrome=bool(self.setting("filter_claude_chrome")),
             repeat_window=max(0.0, float(self.setting("repeat_window"))),
+            progress_mode=str(self.setting("progress_mode")),
+            emerge_sounds=bool(self.setting("emerge_sounds")),
+            heartbeat=bool(self.setting("heartbeat")),
+            heartbeat_interval=max(0.5, float(self.setting("heartbeat_interval"))),
         )
 
     def _refresh(self) -> None:

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.8.0
+
+**Sounds in place of speech**, for the three things a terminal says most
+and means least. Six cues, synthesised here; `python3 demo-sounds.py` plays
+them.
+
+1. **Progress is a rising note.** A bar plays a short note whose pitch
+   climbs two octaves from nothing to done, and speaks the figure at each
+   quarter. *How progress is announced* can put it back to speech.
+2. **A flood becomes a heartbeat.** A command that prints more than thirty
+   lines over three seconds, at two a second or more, stops being read and
+   ticks instead. Errors still break through, and the last three lines are
+   read when the prompt returns.
+3. **emerge's jobs line becomes four sounds**: started, waiting to merge,
+   complete, failed.
+
+**This add-on now reads a command's output itself.** Orca presents any text
+that follows Return, with no time limit, so it read everything a command
+printed until another key was pressed -- and nothing above could work while
+it did. Orca's insertion classifier is wrapped to hand that output over,
+and its braille refresh is asked for explicitly, since silencing Orca skips
+it. *Read a command's output here rather than leaving it to Orca after
+Enter* switches this off.
+
+**Three faults in progress detection, all found on a real terminal.**
+
+1. A redraw arrives as a fragment. A bar reaching 100 per cent was reported
+   as `###] 10`. The whole line is now read back from the screen.
+2. A full bar had a different shape from a part-filled one, so the frame
+   that says a bar has finished was the one never recognised.
+3. Build steps such as ninja's `[25/109]` never redraw, so they were never
+   progress. A leading counter is now its own shape.
+
+**Lines printed before the screen scrolls were dropped.** A terminal that
+is not yet full already holds its empty rows, so each line arrives without
+a newline, one offset on from the last -- which the reader took for a
+fragment and discarded. After `clear`, the first screenful of any output
+was silent.
+
 ## 1.7.0
 
 **A sound while a spinner spins.** Choose an audio file in the preferences

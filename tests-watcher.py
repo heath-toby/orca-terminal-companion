@@ -119,6 +119,22 @@ class _Event:
         self.detail2 = len(text)
 
 
+class _FakeCues:
+    def __init__(self):
+        self.sounds = []
+        self.level = None
+
+    def play(self, pcm):
+        self.sounds.append(pcm)
+        return True
+
+    def set_volume(self, level):
+        self.level = level
+
+    def close(self):
+        self.sounds.append("closed")
+
+
 def build(**settings):
     """A watcher with Orca's bits stubbed, collecting what it would speak."""
     spoken: list[str] = []
@@ -129,6 +145,11 @@ def build(**settings):
     watcher = TerminalWatcher(reader, lambda: live)
     watcher._speak = staticmethod(lambda m: spoken.append(m))  # type: ignore[method-assign]
     watcher._wanted = lambda event: event.source.get_role() == _FakeRole.TERMINAL
+    watcher._from_watched_terminal = (
+        lambda event: event.source.get_role() == _FakeRole.TERMINAL)
+    watcher._just_typed = staticmethod(lambda: False)
+    watcher._line_at = staticmethod(lambda source, offset: "")
+    watcher._cues = _FakeCues()
     watcher._check_regions = lambda: None  # type: ignore[method-assign]
     watcher._interrupt = staticmethod(  # type: ignore[method-assign]
         lambda: spoken.append("<interrupt>"))
@@ -507,6 +528,108 @@ check("and with no sound chosen Orca is left entirely alone",
       w._is_claimed_frame(_Event("/", offset=25)), False)
 check("without Orca to wrap, installing still succeeded",
       (w.installed, w._orca_classifier), (True, None))
+
+
+# --- 1.8.0: redraws, cues and taking output from Orca -----------------------
+
+from terminal_companion import tones as tones_module  # noqa: E402
+from terminal_companion.reader import Utterance as _Utterance  # noqa: E402
+
+BAR_LINES = ["[#         ] 10%", "[##        ] 25%", "[####      ] 40%",
+             "[##########] 100%"]
+# The insertions a real terminal sent for those redraws.
+BAR_FRAGMENTS = ["[#         ] 10%\n", "#        ] 25", "##      ] 40", "###] 10"]
+
+
+def redraw_watcher(**settings):
+    watcher, said = build(**settings)
+    screen = {"line": ""}
+    reads = []
+    watcher._line_at = staticmethod(
+        lambda source, offset: (reads.append(offset), screen["line"])[1])
+    live = types.SimpleNamespace(
+        focused_only=False, flush_ms=10, speech_mode="queue", spinner_sound="",
+        sound_volume=45, autoread=True, own_command_output=True)
+    watcher._settings = lambda: live
+    watcher._last_key_was_return = staticmethod(lambda: True)
+    watcher.install()
+    return watcher, said, screen, reads, live
+
+
+def draw(watcher, screen, pairs):
+    for line, fragment in pairs:
+        screen["line"] = line
+        watcher._on_insert(_Event(fragment, offset=2))
+        clock[0] += 0.3
+        run_repeating()
+
+
+w, said, screen, reads, live = redraw_watcher()
+draw(w, screen, zip(BAR_LINES, BAR_FRAGMENTS))
+check("a bar is followed by notes rising with it",
+      w._cues.sounds, [tones_module.render("progress", f) for f in (0.25, 0.4, 1.0)])
+check("at the volume set", w._cues.level, 0.45)
+check("with the figure spoken at its quarters, and never the fragments",
+      said, ["[#         ] 10%", "25 percent", "100 percent"])
+check("the whole line is read back once per redraw, not for the first "
+      "line that arrived with its newline", len(reads), 3)
+
+w, said, screen, reads, _ = redraw_watcher()
+for text in ("plain words", "more words here"):
+    w._on_insert(_Event(text, offset=5))
+check("a change with no digit or bar in it costs no read-back", reads, [])
+w._just_typed = staticmethod(lambda: True)
+w._on_insert(_Event("12", offset=5))
+check("nor does anything just typed", reads, [])
+
+w, said, screen, reads, _ = redraw_watcher()
+draw(w, screen, zip(BAR_LINES[:2], BAR_FRAGMENTS[:2]))
+event = _Event(BAR_FRAGMENTS[1], offset=2)
+before = len(reads)
+check("the redraw just dealt with is claimed from Orca",
+      w._is_claimed_redraw(event), True)
+check("from memory, without reading the screen again", len(reads), before)
+screen["line"] = BAR_LINES[2]
+check("one Orca asks about first is claimed by reading the line",
+      (w._is_claimed_redraw(_Event("##      ] 40", offset=3)), len(reads)),
+      (True, before + 1))
+screen["line"] = "an ordinary line 12"
+check("an ordinary line with a number in it is not claimed",
+      w._is_claimed_redraw(_Event("12", offset=17)), False)
+
+# Who reads a command's output after Return.
+w, _, _, _, live = redraw_watcher()
+event = _Event("compiling\n")
+check("after Return, with autoread on, the output is this add-on's",
+      w._owns_output(event), True)
+w._last_key_was_return = staticmethod(lambda: False)
+check("after Tab or an arrow it stays Orca's", w._owns_output(event), False)
+w._last_key_was_return = staticmethod(lambda: True)
+live.autoread = False
+check("with autoread off it stays Orca's -- nothing here would read it",
+      w._owns_output(event), False)
+live.autoread = True
+live.own_command_output = False
+check("and the setting hands it back to Orca", w._owns_output(event), False)
+live.own_command_output = True
+check("output from something that is not a terminal is never taken",
+      w._owns_output(_Event("x\n", role=_FakeRole.LABEL)), False)
+
+# Presenting: sounds, speech and the flood's interruption.
+w, said, _, _, _ = redraw_watcher()
+w._present([_Utterance("", "flood", ("tick",)),
+            _Utterance("50 percent", "progress", ("progress", 0.5)),
+            _Utterance("", "progress", ("done", 0.25))])
+check("a flood beginning drops the backlog; sounds and words both go out",
+      (said, w._cues.sounds),
+      (["<interrupt>", "50 percent"],
+       [tones_module.render("tick"), tones_module.render("progress", 0.5),
+        tones_module.render("done", 0.25)]))
+
+w, _, _, _, _ = redraw_watcher()
+cues = w._cues
+w.uninstall()
+check("uninstall closes the cue player", cues.sounds[-1], "closed")
 
 watcher_module.time = real_time
 

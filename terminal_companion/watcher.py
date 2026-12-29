@@ -14,13 +14,10 @@ hears the same events, speaks the ones Orca drops, and leaves the ones
 Orca does present well alone. For reading, nothing is monkeypatched, so
 nothing breaks when Orca's internals move.
 
-**The one exception is the spinner sound.** Orca treats any text that
-appears after Return as worth presenting, however long ago Return was
-pressed, so it reads every frame of a spinner aloud -- "slash, dash,
-backslash, bar" -- for as long as the command runs. A sound standing in
-for the spinner is no use underneath that. So while a spinner sound is
-chosen, Orca's classifier is wrapped to call a spinner frame what it is,
-an insertion not worth presenting. See :meth:`TerminalWatcher._hush_orca`.
+**The one exception** is that Orca's insertion classifier is wrapped, so
+that what this add-on presents in Orca's place -- spinner frames, progress
+redraws, and a command's output after Return -- is not also read by Orca.
+See :meth:`TerminalWatcher._hush_orca`.
 
 Two classes of event are therefore skipped: the terminal repaints that
 Orca *does* speak (arrowing through history, paging in ``less``), and
@@ -37,7 +34,8 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib  # noqa: E402
 
 from . import log
-from .reader import Reader, should_interrupt
+from .progress import EMPTY, FILLED
+from .reader import KIND_FLOOD, Reader, should_interrupt
 from .spinner import SpinnerTracker, is_frame, wants_lookback
 
 #: The event Orca drops and we want.
@@ -89,6 +87,15 @@ _SKIPPED_REASON_NAMES = _SPOKEN_BY_ORCA | _ECHO_REASONS
 #: insertions it attributes to nothing.
 ECHO_GRACE_SECONDS = 0.12
 
+#: Characters whose presence makes an in-place change worth reading the
+#: whole line back for. Progress moves by changing a digit or a bar; a
+#: fragment with neither cannot be progress, and is not paid for.
+_BAR_CHARACTERS = frozenset(FILLED + EMPTY)
+
+#: Seconds for which a redraw this add-on dealt with is remembered, so
+#: that Orca asking about the same event need not read the screen again.
+CLAIM_SECONDS = 1.0
+
 #: How often, in milliseconds, a sounding spinner is checked for having
 #: stopped. Nothing else would notice: a spinner ends by no longer sending
 #: anything, and no event announces an absence.
@@ -98,7 +105,8 @@ SPINNER_POLL_MS = 150
 class TerminalWatcher:
     """Watches terminals and speaks what the reader decides to say."""
 
-    def __init__(self, reader: Reader, settings_source=None, player=None) -> None:
+    def __init__(self, reader: Reader, settings_source=None, player=None,
+                 cues=None) -> None:
         """
         Args:
             reader: decides what the collected output should say.
@@ -109,12 +117,18 @@ class TerminalWatcher:
                 volume)``, ``pause()`` and ``close()``. Made on first use
                 when not given, so GStreamer is never touched unless a
                 sound has been chosen.
+            cues: plays the short synthesised cues; anything with
+                ``play(pcm)``, ``set_volume(level)`` and ``close()``. Made
+                on first use when not given.
         """
 
         self._reader = reader
         self._settings = settings_source or (lambda: None)
         self._spinner = SpinnerTracker()
         self._player = player
+        self._cues = cues
+        #: The last in-place change dealt with here: (offset, text, when).
+        self._claimed: tuple | None = None
         self._sounding = False
         self._spinner_poll_id = 0
         #: Orca's own insertion classifier, while ours is in its place.
@@ -152,6 +166,8 @@ class TerminalWatcher:
         self._silence_spinner()
         if self._player is not None:
             self._player.close()
+        if self._cues is not None:
+            self._cues.close()
         self._spinner.reset()
         if self._listener is not None:
             try:
@@ -241,12 +257,16 @@ class TerminalWatcher:
 
         try:
             # Before the filter below, not after it. That filter drops what
-            # Orca speaks itself, and Orca attributes the first insertions
-            # after Enter to the command -- which is exactly when a spinner
-            # starts. A sound has no double-speaking to avoid.
-            if self._spinner_sound() and self._from_watched_terminal(event):
-                self._resume_after_keypress()
-                if self._watch_spinner(event):
+            # Orca speaks itself, and Orca attributes whatever follows
+            # Return to the command -- which is exactly when a spinner or a
+            # progress bar starts. Neither is read here, so there is no
+            # double-speaking to avoid; both are taken *from* Orca instead.
+            if self._from_watched_terminal(event):
+                if self._spinner_sound():
+                    self._resume_after_keypress()
+                    if self._watch_spinner(event):
+                        return
+                if self._watch_redraw(event):
                     return
             if not self._wanted(event):
                 return
@@ -338,6 +358,105 @@ class TerminalWatcher:
         except Exception:  # pylint: disable=broad-exception-caught
             return ""
 
+    # --- lines redrawn in place ---
+
+    @staticmethod
+    def _could_be_progress(text: str) -> bool:
+        """Whether an in-place change is worth reading its line back for."""
+
+        return "\n" not in text and any(
+            c.isdigit() or c in _BAR_CHARACTERS for c in text
+        )
+
+    def _watch_redraw(self, event) -> bool:
+        """Give the reader the whole line an in-place change belongs to.
+
+        True when the reader took it as progress, in which case the
+        fragment must go no further. See :meth:`Reader.redraw` for why the
+        fragment alone will not do.
+        """
+
+        text = self._inserted_text(event)
+        offset = getattr(event, "detail1", None)
+        if not text or offset is None or not self._could_be_progress(text):
+            return False
+        if self._just_typed():
+            return False
+        line = self._line_at(event.source, offset)
+        if not line:
+            return False
+        self._resume_after_keypress()
+        taken, utterances = self._reader.redraw(line, time.monotonic())
+        if taken:
+            self._claimed = (offset, text, time.monotonic())
+            self._present(utterances)
+        return taken
+
+    @staticmethod
+    def _line_at(source, offset: int) -> str:
+        """The whole line of the terminal that ``offset`` is on."""
+
+        try:
+            from orca.ax_text import AXText
+
+            return AXText.get_line_at_offset(source, offset)[0] or ""
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"line read-back failed: {type(error).__name__}: {error}")
+            return ""
+
+    def _is_claimed_redraw(self, event) -> bool:
+        """Whether Orca is asking about progress this add-on presents."""
+
+        text = getattr(event, "any_data", None)
+        offset = getattr(event, "detail1", None)
+        if not isinstance(text, str) or offset is None:
+            return False
+        claimed = self._claimed
+        if (
+            claimed is not None
+            and claimed[0] == offset
+            and claimed[1] == text
+            and time.monotonic() - claimed[2] <= CLAIM_SECONDS
+        ):
+            return True
+        # Orca may ask before our own listener has heard the event, so the
+        # memory above cannot be relied on; ask the reader directly.
+        if not self._could_be_progress(text) or not self._from_watched_terminal(event):
+            return False
+        line = self._line_at(event.source, offset)
+        return bool(line) and self._reader.claims(line)
+
+    # --- cues ---
+
+    def _cue(self, sound: tuple) -> None:
+        """Play one of the add-on's synthesised cues."""
+
+        try:
+            if self._cues is None:
+                from .cues import CuePlayer
+
+                self._cues = CuePlayer()
+            from .tones import render
+
+            percent = getattr(self._settings(), "sound_volume", 60)
+            self._cues.set_volume(max(0, min(100, int(percent))) / 100.0)
+            self._cues.play(render(*sound))
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"cue failed: {type(error).__name__}: {error}")
+
+    def _present(self, utterances, mode: str = "queue") -> None:
+        """Say and sound what the reader decided."""
+
+        for index, utterance in enumerate(utterances):
+            if utterance.kind == KIND_FLOOD or should_interrupt(
+                mode, index, utterance.kind
+            ):
+                self._interrupt()
+            if utterance.sound:
+                self._cue(utterance.sound)
+            if utterance.text:
+                self._speak(utterance.text)
+
     # --- the spinner sound ---
 
     def _spinner_sound(self) -> str:
@@ -404,21 +523,39 @@ class TerminalWatcher:
             return ""
 
     def _hush_orca(self) -> None:
-        """Stop Orca reading spinner frames aloud while a sound stands in.
+        """Take from Orca what this add-on presents itself.
 
         Orca's ``_get_text_insertion_event_reason`` answers
         ``AUTO_INSERTION_PRESENTABLE`` for any visible text arriving in a
         terminal when the last key pressed was Return -- with no limit on
-        how long ago. A spinner started by a command is exactly that, so
-        every frame is spoken. Wrapping the classifier is the narrowest
-        place to say otherwise: the answer is cached per event and every
-        consumer in Orca reads it from there.
+        how long ago. So from the moment a command is run until another
+        key is pressed, Orca reads everything the command prints: every
+        frame of a spinner, every redraw of a bar, every line of a
+        compilation. That is why a build had to be silenced by hand, and
+        it is why nothing here that replaces reading with a sound could
+        work while Orca was the one reading.
 
-        The wrapper asks Orca first and overrules it only where Orca has
-        attributed a spinner frame to Return or to a command. Typing is
-        never touched: a dash the reader types is classified as typing and
-        echoed as before. It does nothing at all unless a spinner sound is
-        chosen.
+        Wrapping the classifier is the narrowest place to say otherwise:
+        the answer is cached per event and every consumer in Orca reads
+        it from there. The wrapper asks Orca first and overrules it in
+        three cases only, each of them something this add-on is presenting
+        in Orca's place:
+
+        1. a spinner frame, while a spinner sound is chosen;
+        2. a redraw of a progress line the reader has taken;
+        3. a command's output after Return, while autoread is on and
+           ``own_command_output`` has not been switched off -- which the
+           add-on then reads, because it asks this same classifier and is
+           told the same thing.
+
+        Typing is never touched, nor Tab completion, nor history, nor
+        anything outside a terminal.
+
+        **Braille.** The only answer that silences Orca's terminal script
+        is "unpresentable", and Orca returns from an unpresentable
+        insertion before refreshing braille. So each time Orca is
+        overruled its braille refresh is asked for here instead; the
+        terminal script throttles those itself.
         """
 
         if self._orca_classifier is not None:
@@ -429,10 +566,8 @@ class TerminalWatcher:
 
             original = EventUtilities._get_text_insertion_event_reason
             unpresentable = TextEventReason.AUTO_INSERTION_UNPRESENTABLE
-            overruled = (
-                TextEventReason.AUTO_INSERTION_PRESENTABLE,
-                TextEventReason.UNSPECIFIED_COMMAND,
-            )
+            presentable = TextEventReason.AUTO_INSERTION_PRESENTABLE
+            overruled = (presentable, TextEventReason.UNSPECIFIED_COMMAND)
         except Exception as error:  # pylint: disable=broad-exception-caught
             log.debug(f"cannot hush Orca: {type(error).__name__}: {error}")
             return
@@ -440,7 +575,12 @@ class TerminalWatcher:
         def classify(event):
             reason = original(event)
             try:
-                if reason in overruled and self._is_claimed_frame(event):
+                if (
+                    reason in overruled
+                    and (self._is_claimed_frame(event)
+                         or self._is_claimed_redraw(event))
+                ) or (reason == presentable and self._owns_output(event)):
+                    self._refresh_braille(event.source)
                     return unpresentable
             except Exception as error:  # pylint: disable=broad-exception-caught
                 log.debug(f"classify: {type(error).__name__}: {error}")
@@ -461,6 +601,43 @@ class TerminalWatcher:
                 utilities._get_text_insertion_event_reason = staticmethod(original)
         except Exception as error:  # pylint: disable=broad-exception-caught
             log.debug(f"cannot unhush Orca: {type(error).__name__}: {error}")
+
+    def _owns_output(self, event) -> bool:
+        """Whether this add-on, not Orca, is to read this command output."""
+
+        settings = self._settings()
+        if not getattr(settings, "own_command_output", True):
+            return False
+        if not getattr(settings, "autoread", True):
+            # Nothing here would read it, so Orca must.
+            return False
+        if not self._last_key_was_return():
+            # Tab completion and history recall are Orca's to present.
+            return False
+        return self._from_watched_terminal(event)
+
+    @staticmethod
+    def _last_key_was_return() -> bool:
+        try:
+            from orca import input_event_manager
+
+            return input_event_manager.get_manager().last_event_was_return()
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"return check failed: {type(error).__name__}: {error}")
+            return False
+
+    @staticmethod
+    def _refresh_braille(source) -> None:
+        """Ask Orca for the braille refresh an overruled insertion skips."""
+
+        try:
+            from orca import script_manager
+
+            script = script_manager.get_manager().get_active_script()
+            if script is not None:
+                script.update_braille(source)
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"braille refresh failed: {type(error).__name__}: {error}")
 
     def _is_claimed_frame(self, event) -> bool:
         """Whether Orca is asking about a frame of the spinner now running."""
@@ -559,10 +736,7 @@ class TerminalWatcher:
         self._flush_id = 0
         try:
             mode = getattr(self._settings(), "speech_mode", "queue")
-            for index, utterance in enumerate(self._reader.flush(time.monotonic())):
-                if should_interrupt(mode, index, utterance.kind):
-                    self._interrupt()
-                self._speak(utterance.text)
+            self._present(self._reader.flush(time.monotonic()), mode)
             self._check_regions()
             if self._reader.holding:
                 # An unterminated line is still waiting. Nothing else will

@@ -319,6 +319,204 @@ check("announce_finished off beats any floor",
              ("[Toby@gpd]$\n", 9.0)]),
       ["out", "out"])
 
+
+# --- 1.8.0: lines redrawn in place ------------------------------------------
+
+from terminal_companion.reader import (  # noqa: E402
+    KIND_FLOOD, PROGRESS_BEEP, PROGRESS_BOTH, PROGRESS_SPEAK)
+
+
+def redraws(r, lines):
+    """Feed (line, time) through redraw; return (taken, [(text, sound)])."""
+    out = []
+    for line, when in lines:
+        taken, said = r.redraw(line, when)
+        out.append((taken, [(u.text, u.sound) for u in said]))
+    return out
+
+
+# What a real terminal shows as a bar advances. The *insertions* for these
+# were "#        ] 25", "##      ] 40" ... "###] 10": fragments with no
+# percent sign, and the last not even the right number.
+BAR = ["[#         ] 10%", "[##        ] 25%", "[####      ] 40%",
+       "[#####     ] 55%", "[#######   ] 70%", "[##########] 100%"]
+
+r = Reader(settings=ReaderSettings())
+got = redraws(r, [(line, i * 0.3) for i, line in enumerate(BAR)])
+check("the first sighting of a bar is not taken -- it may be a table row",
+      got[0], (False, []))
+check("each redraw after it is taken, with a note at its height",
+      [(taken, said[0][1]) for taken, said in got[1:]],
+      [(True, ("progress", f)) for f in (0.25, 0.4, 0.55, 0.7, 1.0)])
+check("and the figure is spoken at the first reading and each quarter",
+      [said[0][0] for _taken, said in got[1:]],
+      ["25 percent", "", "55 percent", "", "100 percent"])
+
+r = Reader(settings=ReaderSettings(progress_mode=PROGRESS_SPEAK))
+got = redraws(r, [(line, i * 0.3) for i, line in enumerate(BAR)])
+check("speak mode: taken all the same, no note, the figure when due",
+      [(taken, said) for taken, said in got[1:]],
+      [(True, [("25 percent", None)])] + [(True, [])] * 4)
+
+r = Reader(settings=ReaderSettings(progress_mode=PROGRESS_BOTH),
+           monitor=ProgressMonitor(announce_interval=0.0, announce_delta=1.0))
+got = redraws(r, [(line, i * 0.3) for i, line in enumerate(BAR)])
+check("both: a note and the figure every time",
+      [said[0] for _taken, said in got[1:]],
+      [(f"{p} percent", ("progress", p / 100)) for p in (25, 40, 55, 70, 100)])
+
+r = Reader(settings=ReaderSettings(speak_progress=False))
+got = redraws(r, [(line, i * 0.3) for i, line in enumerate(BAR)])
+check("with progress off a confirmed bar is still taken, and silent",
+      got[1:], [(True, [])] * 5)
+
+r = Reader(settings=ReaderSettings())
+check("ordinary text is not taken", r.redraw("hello world", 0.0), (False, []))
+check("nor an empty line", r.redraw("   \n", 0.0), (False, []))
+check("nor the prompt line, whatever is on it",
+      [r.redraw(f"[Toby@gpd]$ tar czf {p}%.tgz", p * 0.1)[0] for p in (10, 20)],
+      [False, False])
+r.arm_quiet()
+check("nor anything while quiet", r.redraw(BAR[1], 0.0), (False, []))
+
+r = Reader(settings=ReaderSettings())
+check("nothing is claimed for Orca before a bar is confirmed",
+      r.claims(BAR[1]), False)
+redraws(r, [(BAR[0], 0.0), (BAR[1], 0.3)])
+check("a confirmed bar is", r.claims(BAR[2]), True)
+before = r.monitor._seen.copy()
+r.claims(BAR[3])
+check("and asking changes nothing", r.monitor._seen, before)
+check("the jobs line is claimed on sight",
+      r.claims("Jobs: 1 of 5 complete, 2 running"), True)
+check("but not with emerge sounds off",
+      Reader(settings=ReaderSettings(emerge_sounds=False)).claims(
+          "Jobs: 1 of 5 complete, 2 running"), False)
+
+# A finish must still be announced when all a command did was redraw a bar.
+r = Reader(settings=ReaderSettings(finished_after=0))
+run(r, [("[Toby@gpd]$ wget x\n", 0.0)])
+redraws(r, [(BAR[0], 1.0), (BAR[1], 2.0)])
+check("a command whose only output was a bar still finishes",
+      run(r, [("[Toby@gpd]$ \n", 3.0)]), ["wget x finished"])
+
+# --- Portage's jobs line -----------------------------------------------------
+
+r = Reader(settings=ReaderSettings())
+got = redraws(r, [(">>> Jobs: 0 of 4 complete, 1 running      Load avg: 0.5", 0.0),
+                  (">>> Jobs: 1 of 4 complete, 1 running      Load avg: 0.5", 2.0),
+                  (">>> Jobs: 1 of 4 complete, 1 running, 1 failed  Load avg", 4.0)])
+check("a job starting is a sound and no words",
+      got[0], (True, [("", ("started",))]))
+check("a completion is a bell at the merge's height, a start, and a count "
+      "at the quarter",
+      got[1], (True, [("", ("done", 0.25)), ("", ("started",)),
+                      ("1 of 4 complete", None)]))
+check("a failure is a buzz and is said -- with the start of the job that "
+      "took its place, since one is still running",
+      got[2], (True, [("", ("failed",)), ("", ("started",)),
+                      ("1 failed", None)]))
+r = Reader(settings=ReaderSettings())
+check("the jobs line scrolling past as output is sounded, not read",
+      [(u.text, u.sound) for u in run_full(
+          r, [(">>> Jobs: 0 of 4 complete, 1 running   Load avg: 0.5\n", 0.0)])],
+      [("", ("started",))])
+r = Reader(settings=ReaderSettings(emerge_sounds=False))
+check("with emerge sounds off it is left to the ordinary progress path",
+      r.redraw("Jobs: 0 of 4 complete, 1 running", 0.0), (False, []))
+
+# --- lines printed before the screen has begun to scroll ---------------------
+
+# A terminal that is not yet full holds its empty rows already, so each
+# line arrives without a newline, one offset on from the end of the last.
+r = Reader(settings=ReaderSettings())
+r.add("first line", 0)
+r.add("second line", 11)
+r.add("third line", 23)
+r.add("\n", 33)
+check("lines arriving row by row are each a whole line, not a dropped "
+      "fragment", [u.text for u in r.flush(0.0)],
+      ["first line", "second line", "third line"])
+r = Reader(settings=ReaderSettings())
+r.add("status: idle", 0)
+r.add("somewhere else entirely\n", 400)
+check("a fragment followed by a write elsewhere is still dropped",
+      [u.text for u in r.flush(0.0)], ["somewhere else entirely"])
+
+# --- the heartbeat -----------------------------------------------------------
+
+
+def build(r, count, start=0.0, step=0.1, prefix="gcc -c file"):
+    """Feed `count` lines, one flush each; return what was said and sounded."""
+    said = []
+    for n in range(count):
+        r.add(f"{prefix}{n}.c\n")
+        said.extend(r.flush(start + n * step))
+    return said
+
+
+r = Reader(settings=ReaderSettings(finished_after=0))
+run(r, [("[Toby@gpd]$ make\n", 0.0)])
+said = build(r, 100, start=0.1)
+spoken = [u.text for u in said if u.text]
+check("a build is read for its first three seconds",
+      (spoken[0], spoken[-1]), ("gcc -c file0.c", "gcc -c file29.c"))
+check("and then gives way to a tick that drops the backlog",
+      [(u.kind, u.sound) for u in said if u.sound][0], (KIND_FLOOD, ("tick",)))
+check("ticking every three seconds for as long as it runs",
+      len([u for u in said if u.sound == ("tick",)]), 3)
+check("the reader says it is flooding", r.flooding, True)
+r.add("src/x.c:3: error: expected ';'\n")
+check("an error still breaks through",
+      [u.text for u in r.flush(10.2)], ["src/x.c:3: error: expected ';'"])
+build(r, 5, start=10.3, prefix="ld obj")
+r.add("Finished in 10.8s\n[Toby@gpd]$ \n")
+check("when the prompt returns, the last lines are read and then the finish",
+      [u.text for u in r.flush(10.9)],
+      ["ld obj3.c", "ld obj4.c", "Finished in 10.8s", "make finished"])
+check("and the flood is over", r.flooding, False)
+
+r = Reader(settings=ReaderSettings())
+said = [u.text for u in build(r, 200, step=0.001)]
+check("many lines in an instant are not a flood -- `ls` of a big directory",
+      (r.flooding, len(said)), (False, 200))
+r = Reader(settings=ReaderSettings())
+build(r, 60, step=1.0, prefix="64 bytes from host seq ")
+check("nor is a line a second for ever -- `ping`", r.flooding, False)
+r = Reader(settings=ReaderSettings(heartbeat=False))
+build(r, 100)
+check("the heartbeat can be switched off", r.flooding, False)
+
+r = Reader(settings=ReaderSettings())
+build(r, 100)
+r.add("after a long pause\n")
+check("silence ends a flood, and what follows is read",
+      ([u.text for u in r.flush(60.0)], r.flooding),
+      (["after a long pause"], False))
+
+r = Reader(settings=ReaderSettings())
+r.add("  auto mode on (shift+tab to cycle)\n")
+r.flush(0.0)
+said = []
+for n in range(100):
+    r.add(f"a line of a long reply {n}\n  auto mode on (shift+tab to cycle)\n")
+    said.extend(u.text for u in r.flush(0.1 + n * 0.1))
+check("never inside Claude Code: a long reply is read to the end",
+      (r.flooding, len(said)), (False, 100))
+
+r = Reader(settings=ReaderSettings())
+build(r, 60)
+r.monitor = ProgressMonitor(tone_interval=0.0)
+said = []
+for n in range(1, 40):
+    r.add(f"[{n}/40] Compiling unit{n}.cpp\n")
+    said.extend(r.flush(6.0 + n * 0.2))
+names = [u.sound[0] for u in said if u.sound]
+check("progress during a flood is its own sign of life: once the notes "
+      "begin there are no more ticks",
+      "tick" in names[names.index("progress"):], False)
+check("and the notes do come", names.count("progress") > 30, True)
+
 width = max(len(r[0]) for r in rows)
 print()
 for name, want, got_, status in rows:

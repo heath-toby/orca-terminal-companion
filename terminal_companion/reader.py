@@ -17,11 +17,14 @@ it lives with the AT-SPI plumbing.
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from dataclasses import dataclass, field
 
+from . import emerge
 from .claude_code import ClaudeCodeFilter
-from .monitor import ProgressMonitor
+from .emerge import EmergeTracker, parse_jobs
+from .monitor import ProgressMonitor, Reading
 from .progress import detect
 from .output import DEFAULT_MAX_CHARACTERS, collapse_repeats, summarize, to_lines
 from .prompts import PromptTracker, compile_patterns, looks_like_prompt
@@ -31,6 +34,21 @@ from .prompts import PromptTracker, compile_patterns, looks_like_prompt
 KIND_OUTPUT = "output"
 KIND_PROGRESS = "progress"
 KIND_FINISHED = "finished"
+#: The moment reading gives way to the heartbeat. Carries no text; it is
+#: here so the speaker can drop the backlog it has been working through.
+KIND_FLOOD = "flood"
+
+#: How progress is presented.
+PROGRESS_BEEP = "beep"    # a tone each time, the figure at each quarter
+PROGRESS_SPEAK = "speak"  # the figure each time, no tone
+PROGRESS_BOTH = "both"    # the figure and a tone each time
+
+#: Output worth hearing even while the rest goes by unread.
+_ALARMING = re.compile(
+    r"\b(error|errors|fatal|failed|failure|panic|panicked|traceback|"
+    r"segmentation fault|undefined reference)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +65,9 @@ class Utterance:
 
     text: str
     kind: str = KIND_OUTPUT
+    #: A cue to play with it, or instead of it when the text is empty:
+    #: ``(name,)`` or ``(name, fraction)``, as :func:`tones.render` takes.
+    sound: tuple | None = None
 
 
 #: Speak everything, in order. Nothing is cut off, so on fast output the
@@ -116,6 +137,29 @@ class ReaderSettings:
     #: How many recently spoken lines to remember for that comparison. A
     #: repaint re-sends a screenful, so this wants to be screen-sized.
     repeat_memory: int = 200
+    #: One of PROGRESS_BEEP, PROGRESS_SPEAK or PROGRESS_BOTH.
+    progress_mode: str = PROGRESS_BEEP
+    #: Turn Portage's jobs line into sounds rather than reading it.
+    emerge_sounds: bool = True
+    #: Stop reading a command that will not stop talking, and tick instead.
+    heartbeat: bool = True
+    #: A command becomes a flood once it has produced this many lines...
+    heartbeat_lines: int = 30
+    #: ...and has been producing them for this many seconds. Both, because
+    #: either alone is ordinary: `ls` of a big directory is many lines in
+    #: an instant, and `ping` is a line a second for ever.
+    heartbeat_after: float = 3.0
+    #: ...at no less than this many lines a second. Below it the output
+    #: can be listened to, and is: the heartbeat is for what cannot be.
+    heartbeat_rate: float = 2.0
+    #: Seconds between ticks while a flood goes by.
+    heartbeat_interval: float = 3.0
+    #: Seconds of silence that end a run of output. Short of a flood, the
+    #: count starts again; in one, reading resumes.
+    heartbeat_gap: float = 4.0
+    #: How many of a flood's last lines to read when it ends. The end of a
+    #: build is where it says what happened.
+    heartbeat_tail: int = 3
     #: Seconds to wait for the rest of an unterminated line before reading
     #: it anyway. Without a limit, a prompt or a bar that never emits a
     #: newline would be held back for ever.
@@ -130,6 +174,15 @@ class Reader:
     monitor: ProgressMonitor = field(default_factory=ProgressMonitor)
     prompts: PromptTracker = field(default_factory=PromptTracker)
     claude: ClaudeCodeFilter = field(default_factory=ClaudeCodeFilter)
+    jobs: EmergeTracker = field(default_factory=EmergeTracker)
+    #: When the current run of output began, and how many lines it has had.
+    _run_started: float | None = field(default=None, repr=False)
+    _run_lines: int = field(default=0, repr=False)
+    _run_last: float = field(default=0.0, repr=False)
+    _flooding: bool = field(default=False, repr=False)
+    _last_tick: float = field(default=0.0, repr=False)
+    #: The last few lines of a flood, unread, for when it ends.
+    _tail: deque = field(default_factory=lambda: deque(maxlen=10), repr=False)
     _buffer: str = field(default="", repr=False)
     _quiet_until_keypress: bool = field(default=False, repr=False)
     #: (line, when spoken), newest last.
@@ -204,6 +257,24 @@ class Reader:
         if (
             offset is not None
             and self._next_offset is not None
+            and offset == self._next_offset + 1
+            and self._buffer
+            and not self._buffer.endswith("\n")
+        ):
+            # One character on from where the last insertion ended: the
+            # start of the next row. A terminal that has not begun to
+            # scroll already holds its empty rows, newlines and all, so a
+            # line printed into one arrives *without* a newline and the
+            # next line arrives one offset further along. That is a
+            # finished line, not a fragment welded to a stranger -- and
+            # treating it as one silently dropped every line printed
+            # after `clear` until the screen filled. Found on a real
+            # terminal: the first twenty lines of a build never arrived.
+            self._buffer += "\n"
+            self._partial_since = None
+        elif (
+            offset is not None
+            and self._next_offset is not None
             and offset != self._next_offset
             and self._buffer
             and not self._buffer.endswith("\n")
@@ -229,6 +300,8 @@ class Reader:
         self.claude.reset()
         self.monitor.reset()
         self.prompts.reset()
+        self.jobs.reset()
+        self._end_run()
 
     def _is_repaint(self, line: str, now: float) -> bool:
         """Whether this line was already read moments ago.
@@ -341,6 +414,17 @@ class Reader:
             # tracker only needs to know that output happened, and
             # swallowing that fact loses the "finished" for the second of
             # two identical commands.
+            # Portage's jobs line, when it scrolls rather than redraws. The
+            # tracker reports changes only, so seeing the same reading
+            # here and in :meth:`redraw` costs nothing.
+            jobs = None if is_prompt else self._jobs(line)
+            if jobs is not None:
+                self.prompts.feed(line, extra, exact,
+                                  self.settings.allow_bare_sigil, now)
+                plain, spoken = self._drain(plain, spoken)
+                spoken.extend(self._jobs_utterances(jobs))
+                continue
+
             repaint = not is_prompt and self._is_repaint(line, now)
             if not is_prompt and not repaint:
                 self._remember(line, now)
@@ -349,6 +433,17 @@ class Reader:
             finished = self.prompts.feed(
                 line, extra, exact, self.settings.allow_bare_sigil, now
             )
+
+            if is_prompt and self._flooding:
+                # The flood is over, and its last lines are where it said
+                # how it went. They were not read; read them now, ahead of
+                # the "finished" they explain.
+                keep = max(0, self.settings.heartbeat_tail)
+                plain.extend(
+                    self._for_speech(kept) for kept in list(self._tail)[-keep:]
+                ) if keep else None
+            if is_prompt:
+                self._end_run()
 
             if finished is not None and self._worth_announcing():
                 plain, spoken = self._drain(plain, spoken)
@@ -371,21 +466,187 @@ class Reader:
             # `known_bar` is read before the monitor is fed so that a
             # repaint throttled away still does not get read as text.
             known_bar = self.monitor.is_progress_line(line)
-            progress = self.monitor.feed(line, now)
+            progress = self.monitor.feed_reading(line, now)
             if progress is not None:
-                if self.settings.speak_progress:
+                utterance = (self._progress_utterance(progress)
+                             if self.settings.speak_progress else None)
+                if utterance is not None:
                     plain, spoken = self._drain(plain, spoken)
-                    spoken.append(Utterance(progress, KIND_PROGRESS))
+                    spoken.append(utterance)
+                    # Progress is its own sign of life; a tick on top of
+                    # it is a second sound saying the same thing.
+                    self._last_tick = now
                 continue
             if known_bar:
                 continue
 
             if not self.settings.autoread:
                 continue
+
+            if self._count_towards_flood(now):
+                if not self._flooding:
+                    self._flooding = True
+                    self._last_tick = now
+                    self._tail.clear()
+                    # What was gathered before the flood was recognised is
+                    # part of it: drop it, and say so with the first tick.
+                    plain = []
+                    spoken.append(Utterance("", KIND_FLOOD, ("tick",)))
+                if _ALARMING.search(line):
+                    plain.append(self._for_speech(line))
+                else:
+                    self._tail.append(line)
+                continue
             plain.append(self._for_speech(line))
+
+        if self._flooding and now - self._last_tick >= self.settings.heartbeat_interval:
+            self._last_tick = now
+            plain, spoken = self._drain(plain, spoken)
+            spoken.append(Utterance("", KIND_PROGRESS, ("tick",)))
 
         plain, spoken = self._drain(plain, spoken)
         return spoken
+
+    # --- lines redrawn in place ---
+
+    def redraw(self, line: str, now: float) -> tuple[bool, list[Utterance]]:
+        """Take a line that was just rewritten where it stands.
+
+        Progress redraws itself, and a terminal reports a redraw as the
+        *fragment* that changed, not the line: a bar going from 70 to 100
+        per cent arrives as ``###] 10``, which is neither a bar nor a
+        percentage. So for an in-place change the watcher reads the whole
+        line back from the screen and hands it here.
+
+        Returns whether the line was progress -- in which case it has been
+        dealt with, and neither the fragment nor Orca should read it --
+        and what to say or sound about it.
+        """
+
+        if self._quiet_until_keypress:
+            return False, []
+        line = line.rstrip("\n")
+        if not line.strip():
+            return False, []
+        extra = compile_patterns(self.settings.prompt_patterns)
+        exact = tuple(self.settings.prompt_exact)
+        sigil = self.settings.allow_bare_sigil
+        if looks_like_prompt(line, extra, exact, sigil):
+            # The line being typed on. Never progress, whatever is in it.
+            return False, []
+        if self.settings.filter_claude_chrome:
+            self.claude.observe(line, now)
+            if self.claude.should_drop(line, now):
+                return False, []
+
+        jobs = self._jobs(line)
+        if jobs is not None:
+            self.prompts.feed(line, extra, exact, sigil, now)
+            return True, self._jobs_utterances(jobs)
+
+        known_bar = self.monitor.is_progress_line(line)
+        progress = self.monitor.feed_reading(line, now)
+        if progress is None and not known_bar:
+            return False, []
+        self.prompts.feed(line, extra, exact, sigil, now)
+        if progress is None or not self.settings.speak_progress:
+            return True, []
+        utterance = self._progress_utterance(progress)
+        if utterance is not None:
+            self._last_tick = now
+        return True, [] if utterance is None else [utterance]
+
+    def claims(self, line: str) -> bool:
+        """Whether :meth:`redraw` would deal with this line, without doing so.
+
+        Asked on Orca's behalf, so it must change nothing.
+        """
+
+        line = line.rstrip("\n")
+        if not line.strip() or self._quiet_until_keypress:
+            return False
+        return self._jobs(line) is not None or self.monitor.is_progress_line(line)
+
+    def _progress_utterance(self, reading: Reading) -> Utterance | None:
+        """A progress reading, presented the way the settings ask.
+
+        None when there is nothing to present in this mode: the monitor
+        offers a reading whenever a note *or* a word is due, and a mode
+        that only speaks has no use for the ones that are only a note.
+        """
+
+        mode = self.settings.progress_mode
+        if reading.fraction is None or mode == PROGRESS_SPEAK:
+            # A spinner has no pitch to give; it can only be said.
+            return Utterance(reading.text, KIND_PROGRESS) if reading.due else None
+        sound = ("progress", reading.fraction)
+        speak = reading.milestone or (mode == PROGRESS_BOTH and reading.due)
+        return Utterance(reading.text if speak else "", KIND_PROGRESS, sound)
+
+    # --- Portage's jobs line ---
+
+    def _jobs(self, line: str):
+        if not self.settings.emerge_sounds:
+            return None
+        return parse_jobs(line)
+
+    def _jobs_utterances(self, jobs) -> list[Utterance]:
+        """Sounds, and now and then words, for a reading of the jobs line."""
+
+        events, said = self.jobs.update(jobs)
+        out = [
+            Utterance("", KIND_PROGRESS,
+                      ("done", jobs.fraction) if event == emerge.DONE else (event,))
+            for event in events
+        ]
+        if said:
+            out.append(Utterance(said, KIND_PROGRESS))
+        return out
+
+    # --- the heartbeat ---
+
+    def _count_towards_flood(self, now: float) -> bool:
+        """Count one plain line; True if it belongs to a flood.
+
+        A flood is a command that has said a great deal *and* gone on
+        saying it. Reading that aloud helps nobody: what a listener wants
+        from a compilation is to know that it is still going, and then how
+        it ended.
+        """
+
+        if not self.settings.heartbeat or self.claude.active(now):
+            # Never inside Claude Code: a long reply is many lines over
+            # many seconds too, and it is the one thing there worth
+            # hearing in full.
+            self._end_run()
+            return False
+        if self._run_started is None or now - self._run_last > self.settings.heartbeat_gap:
+            # Silence ended the last run, flood or not. This line starts
+            # another, and is read.
+            self._end_run()
+            self._run_started = now
+        self._run_last = now
+        self._run_lines += 1
+        if self._flooding:
+            return True
+        lasted = now - self._run_started
+        return (
+            self._run_lines > self.settings.heartbeat_lines
+            and lasted >= self.settings.heartbeat_after
+            and self._run_lines >= self.settings.heartbeat_rate * lasted
+        )
+
+    def _end_run(self) -> None:
+        self._run_started = None
+        self._run_lines = 0
+        self._flooding = False
+        self._tail.clear()
+
+    @property
+    def flooding(self) -> bool:
+        """Whether output is currently going by unread, with a tick."""
+
+        return self._flooding
 
     def _worth_announcing(self) -> bool:
         """Whether this finish is worth saying aloud.

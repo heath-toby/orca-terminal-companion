@@ -182,6 +182,64 @@ check("a spinner cycling announces that work is happening",
 check("a spinner that has not moved says nothing",
       feed([("|", 0.0), ("|", 0.5)], announce_interval=0.0), [])
 
+
+# --- 1.8.0: readings, tones, quarters and step counters ---------------------
+
+from terminal_companion.monitor import progress_shape  # noqa: E402
+
+check("a full bar shares its shape with a part-filled one -- the frame that "
+      "says a bar finished used to be the one never recognised",
+      shape_of("[#######   ] 70%") == shape_of("[##########] 100%"), True)
+check("and with an empty one",
+      shape_of("[          ] 0%") == shape_of("[#####     ] 50%"), True)
+check("ninja steps share a shape whatever file they name",
+      progress_shape("[25/109] Compiling foo.c")
+      == progress_shape("[26/109] Linking bar"), True)
+check("but not with a different total",
+      progress_shape("[25/109] Compiling foo.c")
+      == progress_shape("[25/200] Compiling foo.c"), False)
+check("CMake's percentage steps share a shape",
+      progress_shape("[ 25%] Building C object a.o")
+      == progress_shape("[ 26%] Linking C executable b"), True)
+check("a counter mid-line is not a step counter",
+      progress_shape("see [25/109] above") == progress_shape("[26/109] x"), False)
+
+
+def readings(lines, **kw):
+    m = ProgressMonitor(**kw)
+    return [m.feed_reading(line, when) for line, when in lines]
+
+
+BAR = [(f"[{'#' * (p // 10):<10}] {p}%", index * 0.3)
+       for index, p in enumerate((10, 25, 40, 55, 70, 100))]
+got = readings(BAR)  # the default two seconds between spoken figures
+check("the first sighting says nothing", got[0], None)
+check("every later step of a bar is a reading, for its note",
+      [r is not None for r in got[1:]], [True] * 5)
+check("but only the first is due to be spoken, inside two seconds",
+      [r.due for r in got[1:]], [True, False, False, False, False])
+check("the first reading and each quarter are milestones",
+      [r.milestone for r in got[1:]], [True, False, True, False, True])
+check("the plain feed still speaks only what is due",
+      feed(BAR), ["25 percent"])
+check("frames faster than a note can follow are thinned",
+      [r is not None for r in readings(
+          [("10%", 0.0), ("11%", 0.05), ("12%", 0.1), ("13%", 0.4)])],
+      [False, True, False, True])
+check("the end always sounds, however soon after the last note",
+      readings([("98%", 0.0), ("99%", 0.05), ("100%", 0.1)])[2] is not None, True)
+check("a bar that starts again counts its quarters afresh",
+      [r.milestone for r in readings(
+          [("10%", 0.0), ("80%", 0.5), ("5%", 1.0), ("30%", 1.5)])[1:]],
+      [True, False, True])
+steps = readings([(f"[{n}/12] Compiling thing{n}.cpp", n * 0.3)
+                  for n in range(1, 8)])
+check("build steps become readings from the second line on",
+      [r is not None for r in steps], [False] + [True] * 6)
+check("a spinner has no fraction and is always a milestone",
+      [(r.fraction, r.milestone) for r in readings(
+          [("|", 0.0), ("/", 0.5)], announce_interval=0.0) if r], [(None, True)])
+
 width = max(len(r[0]) for r in rows)
 print()
 for name, want, got_, status in rows:
