@@ -318,6 +318,198 @@ w5._check_regions()
 check("churn outside the region is ignored -- the point of marking it",
       spoken5, [])
 
+
+# --- the spinner sound ------------------------------------------------------
+
+import terminal_companion.watcher as watcher_module  # noqa: E402
+
+
+class _FakePlayer:
+    def __init__(self, playable=True):
+        self.playable = playable
+        self.log = []
+
+    def play(self, path, volume=1.0):
+        self.log.append(("play", path, volume))
+        return self.playable
+
+    def pause(self):
+        self.log.append(("pause",))
+
+    def close(self):
+        self.log.append(("close",))
+
+
+clock = [100.0]
+real_time = watcher_module.time
+watcher_module.time = types.SimpleNamespace(
+    monotonic=lambda: clock[0], time=lambda: clock[0])
+
+
+def spinner_watcher(sound="/sounds/modem.ogg", volume=40, playable=True,
+                    screen=""):
+    """A watcher with a spinner sound chosen and a player that records."""
+    watcher, said = build()
+    player = _FakePlayer(playable)
+    watcher._player = player
+    live = types.SimpleNamespace(
+        focused_only=False, flush_ms=10, speech_mode="queue",
+        spinner_sound=sound, spinner_volume=volume)
+    watcher._settings = lambda: live
+    watcher._from_watched_terminal = (
+        lambda event: event.source.get_role() == _FakeRole.TERMINAL)
+    watcher._just_typed = staticmethod(lambda: False)
+    watcher._keypress_since_quiet = lambda: False
+    lookbacks = []
+    watcher._text_before = staticmethod(
+        lambda source, offset: (lookbacks.append(offset),
+                                screen[offset - 1:offset])[1])
+    watcher.install()
+    return watcher, player, said, live, lookbacks
+
+
+def run_repeating():
+    """Fire every armed timer once, keeping those that ask to repeat."""
+    for ident in list(timers):
+        callback = timers.pop(ident, None)
+        if callback is not None and callback():
+            timers[ident] = callback
+
+
+def twirl(watcher, frames="/-\\|", offset=25, step=0.08):
+    for char in frames:
+        watcher._on_insert(_Event(char, offset=offset))
+        clock[0] += step
+
+
+w, player, said, live, _ = spinner_watcher()
+twirl(w, "/-")
+check("two frames start nothing", player.log, [])
+twirl(w, "\\")
+check("the third starts the sound, at the chosen volume",
+      player.log, [("play", "/sounds/modem.ogg", 0.4)])
+twirl(w, "|/-\\|/-\\")
+check("it is started once, not once per frame", len(player.log), 1)
+check("a timer is watching for the spinner to stop",
+      w._spinner_poll_id != 0, True)
+clock[0] += 0.5
+run_repeating()
+check("half a second's stall does not stop it", len(player.log), 1)
+clock[0] += 2.0
+run_repeating()
+check("a spinner that has stopped stops the sound",
+      player.log[-1], ("pause",))
+check("and the timer retires", w._spinner_poll_id, 0)
+clock[0] += 5.0
+run_repeating()
+check("no frame was ever spoken, however long it stalled", said, [])
+
+twirl(w, "/-\\")
+check("the next spinner starts it again",
+      player.log[-1], ("play", "/sounds/modem.ogg", 0.4))
+
+w.arm_quiet()
+check("the quiet key silences the sound too", player.log[-1], ("pause",))
+before = len(player.log)
+twirl(w, "|/-\\")
+check("and it stays silent while quiet", len(player.log), before)
+w._keypress_since_quiet = lambda: True
+twirl(w, "/-\\|")
+check("a keypress brings it back, with no other output needed",
+      player.log[-1], ("play", "/sounds/modem.ogg", 0.4))
+
+w, player, said, _, _ = spinner_watcher()
+twirl(w, "/-\\|")
+w._on_insert(_Event("... done!\n", offset=24))
+clock[0] += 0.4
+run_repeating()
+check("output replacing the spinner ends the sound promptly",
+      player.log[-1], ("pause",))
+check("and the output itself is still read", said, ["... done!"])
+
+w, player, _, _, _ = spinner_watcher(sound="")
+twirl(w, "/-\\|/-\\|")
+check("with no sound chosen, nothing plays", player.log, [])
+check("and the tracker is never fed", w._spinner._count, 0)
+
+w, player, _, live, _ = spinner_watcher()
+twirl(w, "/-\\|")
+live.spinner_sound = ""
+clock[0] += 0.1
+run_repeating()
+check("clearing the setting mid-spin stops the sound",
+      player.log[-1], ("pause",))
+
+w, player, _, _, _ = spinner_watcher(playable=False)
+twirl(w, "/-\\|/-")
+check("an unplayable file leaves no timer running", w._spinner_poll_id, 0)
+
+w, player, _, _, _ = spinner_watcher()
+w._just_typed = staticmethod(lambda: True)
+twirl(w, "/-\\|/-")
+check("characters swapped by typing are not a spinner", player.log, [])
+
+w, player, _, _, _ = spinner_watcher()
+w._wanted = lambda event: False
+twirl(w, "/-\\|")
+check("frames Orca would attribute to the command still count",
+      player.log, [("play", "/sounds/modem.ogg", 0.4)])
+
+# A braille spinner as VTE reports it: the event says " " at offset 1 every
+# time, and only the screen shows the glyph.
+w, player, _, _, lookbacks = spinner_watcher()
+for glyph in "\u2819\u2839\u2838":
+    w._text_before = staticmethod(
+        lambda source, offset, glyph=glyph: (lookbacks.append(offset), glyph)[1])
+    w._on_insert(_Event(" ", offset=1))
+    clock[0] += 0.08
+check("a glyph spinner is found by reading the screen back",
+      player.log, [("play", "/sounds/modem.ogg", 0.4)])
+check("one read-back per frame", lookbacks, [1, 1, 1])
+check("and VTE's phantom space is not passed on to be read",
+      w._reader.holding, False)
+
+w, player, said, _, _ = spinner_watcher()
+w._on_insert(_Event("[|] working 1s", offset=44))
+twirl(w, "/-\\", offset=45)
+w._on_insert(_Event("|] working 2\n", offset=45))
+clock[0] += 0.1
+run_repeating()
+check("a redraw carrying text of its own still reaches the reader",
+      said, ["|] working 2"])
+
+w, player, _, _, lookbacks = spinner_watcher()
+for text in ("a line of output\n", "7", "/"):
+    w._on_insert(_Event(text, offset=30))
+check("ordinary output, digits and ASCII frames cost no read-back",
+      lookbacks, [])
+
+w, player, _, _, _ = spinner_watcher()
+twirl(w, "/-\\|")
+w.uninstall()
+check("uninstall stops the sound and closes the player",
+      player.log[-2:], [("pause",), ("close",)])
+
+# What Orca's wrapped classifier asks. Orca itself is absent here, so the
+# wrapping is exercised in tests-orca-api.py; this is the question it puts.
+w, player, _, live, _ = spinner_watcher()
+w._on_insert(_Event("/", offset=25))
+check("the frame just heard is claimed from Orca",
+      w._is_claimed_frame(_Event("/", offset=25)), True)
+check("so is a first frame the tracker has not met yet",
+      w._is_claimed_frame(_Event("-", offset=90)), True)
+check("ordinary output is not",
+      w._is_claimed_frame(_Event("hello\n", offset=25)), False)
+check("nor a frame in something that is not a terminal",
+      w._is_claimed_frame(_Event("/", role=_FakeRole.LABEL, offset=25)), False)
+live.spinner_sound = ""
+check("and with no sound chosen Orca is left entirely alone",
+      w._is_claimed_frame(_Event("/", offset=25)), False)
+check("without Orca to wrap, installing still succeeded",
+      (w.installed, w._orca_classifier), (True, None))
+
+watcher_module.time = real_time
+
 width = max(len(r[0]) for r in rows)
 print()
 for name, want, got_, status in rows:

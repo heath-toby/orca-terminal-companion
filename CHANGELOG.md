@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.7.0
+
+**A sound while a spinner spins.** Choose an audio file in the preferences
+and it plays for as long as a spinner is turning -- emerge calculating
+dependencies, or any `| / - \`, braille, circle or arrow spinner -- and
+stops when the spinner does. Off until a file is chosen; there is a volume
+setting beside it. A file shorter than the spinner loops.
+
+**A spinner is recognised by position, not by line.** The same place on
+screen, a different spinner character, three times running. Recorded from a
+real terminal first, which is how two things came to light that guessing
+would have missed:
+
+1. VTE misreports a spinner drawn outside ASCII. It announces the character
+   *after* the spinner, unchanged, on every frame, so the frame has to be
+   read back off the screen.
+2. A frame left in the reader's buffer through a stall of a second was read
+   out as text -- "slash" -- or, on the next stall, announced as "working".
+   With a sound chosen, frames go to the sound and are not read.
+
+**Orca no longer reads the spinner aloud while a sound is chosen.** It was
+Orca, not this add-on, saying "slash, dash, backslash, bar": Orca treats
+any visible text arriving in a terminal as worth presenting when the last
+key pressed was Return, with no limit on how long ago, and a spinner
+started by a command is exactly that. Orca's insertion classifier is now
+wrapped -- the first thing this add-on has ever patched -- to overrule that
+one verdict for a spinner frame and nothing else. Typing is untouched, real
+output is untouched, and with no sound chosen the wrapper does nothing.
+
+**Stopping is a pause.** emerge's twirl stalls with the work, so the sound
+runs on through a short stall, and a spinner that resumes within five
+seconds carries on from where the sound was rather than restarting it.
+Ordinary output overwriting the spinner ends it within a third of a second.
+`Orca+Ctrl+Q` silences it with everything else.
+
+GStreamer is loaded only once a sound has been chosen, and the add-on loads
+without it.
+
 ## 1.6.2
 
 **Fixes marking the reviewed line on Orca master.** Orca made

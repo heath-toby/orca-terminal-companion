@@ -43,6 +43,10 @@ is terminal **repaints** — arrowing through shell history, paging in
 5. **Watched regions.** Fenrir's live regions: mark part of the screen and
    be told when it changes — a build percentage, a connection count, a
    status line.
+6. **A sound while a spinner spins.** Off until you choose a sound file. A
+   spinner has nothing to say but "still working", so it says it with a
+   sound instead of a word: the file plays for as long as the spinner
+   turns and stops when it does. See [A sound for a spinner](#a-sound-for-a-spinner).
 
 ## Keys
 
@@ -324,6 +328,50 @@ says "and more"; the terminal still has the whole thing on screen.
 always exits 0 — a broken accessibility helper that stops Claude Code
 working would be worse than one that says nothing.
 
+### A sound for a spinner
+
+Set **Sound file to play while a spinner is spinning** in the preferences
+to any audio file GStreamer can play, and it plays while a spinner is on
+screen: emerge calculating dependencies, a package manager resolving, a
+`| / - \` twirl of any kind, or one drawn in braille dots, circles or
+arrows. Leave it empty and nothing changes. There is a volume beside it.
+
+**What counts as a spinner** is a spinner character replaced by a
+different one, at the same place on screen, three times running. Position
+is what makes that safe with `-` and `|` in the set: output is full of
+both, but output moves on and a spinner is the thing that does not.
+
+**It stops by pausing.** emerge's twirl advances with the work rather than
+the clock, and stalls for a second at a time. So the sound runs on through
+a stall of up to a second and a half, and when it does stop it pauses: a
+spinner that resumes within five seconds carries on from where the sound
+was, rather than from its first note. After that it starts from the top.
+Ordinary output ends it sooner -- a spinner usually finishes by being
+overwritten, so `... done!` stops the sound within a third of a second.
+
+**A file shorter than the spinner loops.** `Orca+Ctrl+Q` silences it along
+with everything else.
+
+**Spinner frames are not read while a sound is chosen** -- by this add-on
+or by Orca. Orca treats any visible text arriving in a terminal as worth
+presenting when the last key pressed was Return, however long ago, so on
+its own it reads a spinner aloud frame by frame for as long as the command
+runs. With a sound chosen, Orca's insertion classifier is wrapped to
+overrule that verdict for a spinner frame, and only for that: typing, real
+output and everything outside a terminal are answered by Orca as before.
+It is the one place this add-on patches Orca, and with no sound chosen it
+does nothing.
+
+**VTE misreports spinners drawn outside ASCII**, which is why this reads
+the screen. It compares the old and new contents as bytes, and two braille
+patterns differ only in the last byte of three, so the change it announces
+is the character *after* the spinner, unchanged -- a space, every frame.
+The spinner itself has to be read back from the terminal, one character
+per frame, and only for the one- and two-character insertions that could
+be this.
+
+No sound file is shipped: the choice is the point.
+
 ## Known limits
 
 1. **A full-screen program is noisy.** This reads what the terminal says,
@@ -360,6 +408,11 @@ can be checked without it: that everything compiles, that the installer
 scripts are valid shell, and that the Stop hook exits 0 whatever it is fed,
 which is the one failure that would break Claude Code rather than merely
 this add-on.
+
+`tests-spinner.py` replays insertions recorded from a real VTE terminal
+drawing three kinds of spinner, and `tests-sound.py` drives the player with
+real GStreamer into a sink that makes no noise; it passes vacuously where
+GStreamer is absent, as the add-on itself must.
 
 `tests-orca-api.py` asserts that every Orca attribute the package names
 actually exists, including a row that extracts every `AXText.<name>` from

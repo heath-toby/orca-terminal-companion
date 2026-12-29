@@ -195,6 +195,12 @@ check("no call here asks for a flat review context without a script",
 
 # --- the rest of the surface Polyglot patches or reads ---------------------
 
+check("EventUtilities._get_text_insertion_event_reason exists -- wrapped to "
+      "keep Orca from reading spinner frames",
+      has("orca.event_utilities", "EventUtilities",
+          "_get_text_insertion_event_reason"), True)
+check("TextEventReason.AUTO_INSERTION_UNPRESENTABLE exists",
+      has("orca.enums", "TextEventReason", "AUTO_INSERTION_UNPRESENTABLE"), True)
 check("EventUtilities.get_text_event_reason exists",
       has("orca.event_utilities", "EventUtilities", "get_text_event_reason"), True)
 check("the Extension base class exists",

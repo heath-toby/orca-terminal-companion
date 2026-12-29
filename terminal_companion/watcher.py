@@ -11,8 +11,16 @@ attributed to it, and output from a running command has no cause --
 "DEFAULT: Not speaking inserted string due to lack of cause". So there is
 nothing to intercept and nothing to suppress. An independent listener
 hears the same events, speaks the ones Orca drops, and leaves the ones
-Orca does present well alone. Nothing is monkeypatched, so nothing breaks
-when Orca's internals move.
+Orca does present well alone. For reading, nothing is monkeypatched, so
+nothing breaks when Orca's internals move.
+
+**The one exception is the spinner sound.** Orca treats any text that
+appears after Return as worth presenting, however long ago Return was
+pressed, so it reads every frame of a spinner aloud -- "slash, dash,
+backslash, bar" -- for as long as the command runs. A sound standing in
+for the spinner is no use underneath that. So while a spinner sound is
+chosen, Orca's classifier is wrapped to call a spinner frame what it is,
+an insertion not worth presenting. See :meth:`TerminalWatcher._hush_orca`.
 
 Two classes of event are therefore skipped: the terminal repaints that
 Orca *does* speak (arrowing through history, paging in ``less``), and
@@ -30,6 +38,7 @@ from gi.repository import Atspi, GLib  # noqa: E402
 
 from . import log
 from .reader import Reader, should_interrupt
+from .spinner import SpinnerTracker, is_frame, wants_lookback
 
 #: The event Orca drops and we want.
 _INSERT = "object:text-changed:insert"
@@ -80,21 +89,36 @@ _SKIPPED_REASON_NAMES = _SPOKEN_BY_ORCA | _ECHO_REASONS
 #: insertions it attributes to nothing.
 ECHO_GRACE_SECONDS = 0.12
 
+#: How often, in milliseconds, a sounding spinner is checked for having
+#: stopped. Nothing else would notice: a spinner ends by no longer sending
+#: anything, and no event announces an absence.
+SPINNER_POLL_MS = 150
+
 
 class TerminalWatcher:
     """Watches terminals and speaks what the reader decides to say."""
 
-    def __init__(self, reader: Reader, settings_source=None) -> None:
+    def __init__(self, reader: Reader, settings_source=None, player=None) -> None:
         """
         Args:
             reader: decides what the collected output should say.
             settings_source: called with no arguments for the live settings;
                 read afresh each time so a changed preference takes effect
                 without a reload.
+            player: plays the spinner sound; anything with ``play(path,
+                volume)``, ``pause()`` and ``close()``. Made on first use
+                when not given, so GStreamer is never touched unless a
+                sound has been chosen.
         """
 
         self._reader = reader
         self._settings = settings_source or (lambda: None)
+        self._spinner = SpinnerTracker()
+        self._player = player
+        self._sounding = False
+        self._spinner_poll_id = 0
+        #: Orca's own insertion classifier, while ours is in its place.
+        self._orca_classifier = None
         self._listener = None
         self._flush_id = 0
         self._quiet_armed_at = 0.0
@@ -116,6 +140,7 @@ class TerminalWatcher:
             self._listener = None
             return False
         self._installed = True
+        self._hush_orca()
         log.debug("listening for terminal output")
         return True
 
@@ -123,6 +148,11 @@ class TerminalWatcher:
         """Stop listening and cancel any pending flush."""
 
         self._cancel_flush()
+        self._unhush_orca()
+        self._silence_spinner()
+        if self._player is not None:
+            self._player.close()
+        self._spinner.reset()
         if self._listener is not None:
             try:
                 self._listener.deregister(_INSERT)
@@ -160,6 +190,7 @@ class TerminalWatcher:
         self._quiet_armed_at = time.time()
         self._reader.arm_quiet()
         self._interrupt()
+        self._silence_spinner()
         log.debug("quiet until next keypress")
 
     @staticmethod
@@ -209,22 +240,44 @@ class TerminalWatcher:
         """An AT-SPI text insertion arrived."""
 
         try:
+            # Before the filter below, not after it. That filter drops what
+            # Orca speaks itself, and Orca attributes the first insertions
+            # after Enter to the command -- which is exactly when a spinner
+            # starts. A sound has no double-speaking to avoid.
+            if self._spinner_sound() and self._from_watched_terminal(event):
+                self._resume_after_keypress()
+                if self._watch_spinner(event):
+                    return
             if not self._wanted(event):
                 return
             text = self._inserted_text(event)
             if not text:
                 return
-            if self._reader.quiet and self._keypress_since_quiet():
-                self._reader.disarm_quiet()
-                log.debug("resumed after keypress")
+            self._resume_after_keypress()
             self._reader.add(text, getattr(event, "detail1", None))
             self._schedule_flush()
         except Exception as error:  # pylint: disable=broad-exception-caught
             # An exception here would fire on every character of output.
             log.debug(f"_on_insert: {type(error).__name__}: {error}")
 
+    def _resume_after_keypress(self) -> None:
+        """End the quiet the reader asked for, once they have pressed a key."""
+
+        if self._reader.quiet and self._keypress_since_quiet():
+            self._reader.disarm_quiet()
+            log.debug("resumed after keypress")
+
     def _wanted(self, event) -> bool:
         """Whether this event is terminal output we should read."""
+
+        if not self._from_watched_terminal(event):
+            return False
+        if self._is_echo_or_already_spoken(event):
+            return False
+        return True
+
+    def _from_watched_terminal(self, event) -> bool:
+        """Whether this event came from a terminal we are attending to."""
 
         from orca.ax_object import AXObject
 
@@ -238,9 +291,6 @@ class TerminalWatcher:
             focus = focus_manager.get_manager().get_locus_of_focus()
             if focus is not None and focus != event.source:
                 return False
-
-        if self._is_echo_or_already_spoken(event):
-            return False
         return True
 
     def _is_echo_or_already_spoken(self, event) -> bool:
@@ -287,6 +337,196 @@ class TerminalWatcher:
             return AXText.get_substring(event.source, start, start + length) or ""
         except Exception:  # pylint: disable=broad-exception-caught
             return ""
+
+    # --- the spinner sound ---
+
+    def _spinner_sound(self) -> str:
+        """The file to play while a spinner spins, or "" for none."""
+
+        return str(getattr(self._settings(), "spinner_sound", "") or "").strip()
+
+    def _watch_spinner(self, event) -> bool:
+        """Show this insertion to the spinner tracker, and act on it.
+
+        True when the insertion was a spinner frame and nothing else, in
+        which case it has been dealt with and must not go on to be read.
+        Left to the reader, a frame sits in its buffer as an unfinished
+        line, and the first time the spinner stalls for a second it is
+        read out -- "slash" -- over the sound that is already saying so.
+        """
+
+        text = self._inserted_text(event)
+        offset = getattr(event, "detail1", None)
+        if not text or offset is None:
+            return False
+        if len(text) <= 2 and self._just_typed():
+            # Deleting a character and typing another puts a different
+            # one at the same offset, which is what a spinner does.
+            return False
+        before = ""
+        if offset > 0 and wants_lookback(text):
+            before = self._text_before(event.source, offset)
+        framed = self._spinner.observe(text, offset, time.monotonic(), before)
+        self._sync_spinner_sound()
+        # Two characters at most: a longer redraw that merely starts with
+        # the spinner ("|] working 2") carries text of its own.
+        return framed and len(text) <= 2
+
+    @staticmethod
+    def _just_typed() -> bool:
+        """Whether a key was pressed a moment ago."""
+
+        try:
+            from orca import input_event_manager
+
+            return input_event_manager.get_manager().last_event_was_keyboard(
+                within=ECHO_GRACE_SECONDS
+            )
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"keyboard check failed: {type(error).__name__}: {error}")
+            return False
+
+    @staticmethod
+    def _text_before(source, offset: int) -> str:
+        """The character on screen immediately before ``offset``.
+
+        Needed because VTE misreports a spinner drawn outside ASCII: the
+        event names the character after the spinner, so the spinner itself
+        has to be read off the screen. See :mod:`.spinner`.
+        """
+
+        try:
+            from orca.ax_text import AXText
+
+            return AXText.get_substring(source, offset - 1, offset) or ""
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"lookback failed: {type(error).__name__}: {error}")
+            return ""
+
+    def _hush_orca(self) -> None:
+        """Stop Orca reading spinner frames aloud while a sound stands in.
+
+        Orca's ``_get_text_insertion_event_reason`` answers
+        ``AUTO_INSERTION_PRESENTABLE`` for any visible text arriving in a
+        terminal when the last key pressed was Return -- with no limit on
+        how long ago. A spinner started by a command is exactly that, so
+        every frame is spoken. Wrapping the classifier is the narrowest
+        place to say otherwise: the answer is cached per event and every
+        consumer in Orca reads it from there.
+
+        The wrapper asks Orca first and overrules it only where Orca has
+        attributed a spinner frame to Return or to a command. Typing is
+        never touched: a dash the reader types is classified as typing and
+        echoed as before. It does nothing at all unless a spinner sound is
+        chosen.
+        """
+
+        if self._orca_classifier is not None:
+            return
+        try:
+            from orca.enums import TextEventReason
+            from orca.event_utilities import EventUtilities
+
+            original = EventUtilities._get_text_insertion_event_reason
+            unpresentable = TextEventReason.AUTO_INSERTION_UNPRESENTABLE
+            overruled = (
+                TextEventReason.AUTO_INSERTION_PRESENTABLE,
+                TextEventReason.UNSPECIFIED_COMMAND,
+            )
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"cannot hush Orca: {type(error).__name__}: {error}")
+            return
+
+        def classify(event):
+            reason = original(event)
+            try:
+                if reason in overruled and self._is_claimed_frame(event):
+                    return unpresentable
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                log.debug(f"classify: {type(error).__name__}: {error}")
+            return reason
+
+        self._orca_classifier = (EventUtilities, original, classify)
+        EventUtilities._get_text_insertion_event_reason = staticmethod(classify)
+
+    def _unhush_orca(self) -> None:
+        """Give Orca its classifier back, if ours is still the one in place."""
+
+        if self._orca_classifier is None:
+            return
+        utilities, original, ours = self._orca_classifier
+        self._orca_classifier = None
+        try:
+            if utilities._get_text_insertion_event_reason is ours:
+                utilities._get_text_insertion_event_reason = staticmethod(original)
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"cannot unhush Orca: {type(error).__name__}: {error}")
+
+    def _is_claimed_frame(self, event) -> bool:
+        """Whether Orca is asking about a frame of the spinner now running."""
+
+        if not self._spinner_sound():
+            return False
+        text = getattr(event, "any_data", None)
+        offset = getattr(event, "detail1", None)
+        if not isinstance(text, str) or offset is None:
+            return False
+        # A lone frame character is a frame whether or not the tracker has
+        # met it yet. Which listener hears an event first is not ours to
+        # choose -- measured, the other one did -- and without this the
+        # first frame of every spinner is read before the rest fall quiet.
+        if not (
+            (len(text) == 1 and is_frame(text))
+            or self._spinner.claims(text, offset, time.monotonic())
+        ):
+            return False
+        return self._from_watched_terminal(event)
+
+    def _sync_spinner_sound(self) -> None:
+        """Make the sound match whether a spinner is spinning."""
+
+        path = self._spinner_sound()
+        wanted = (
+            bool(path)
+            and not self._reader.quiet
+            and self._spinner.spinning(time.monotonic())
+        )
+        if wanted and not self._sounding:
+            if self._player is None:
+                from .sound import LoopPlayer
+
+                self._player = LoopPlayer()
+            percent = getattr(self._settings(), "spinner_volume", 100)
+            if self._player.play(path, max(0, min(100, int(percent))) / 100.0):
+                self._sounding = True
+                log.debug("spinner: sound on")
+                if not self._spinner_poll_id:
+                    self._spinner_poll_id = GLib.timeout_add(
+                        SPINNER_POLL_MS, self._poll_spinner
+                    )
+        elif not wanted and self._sounding:
+            self._silence_spinner()
+
+    def _poll_spinner(self) -> bool:
+        """Stop the sound once the spinner has. Runs on the main loop."""
+
+        try:
+            self._sync_spinner_sound()
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            log.debug(f"_poll_spinner: {type(error).__name__}: {error}")
+            self._silence_spinner()
+        if self._sounding:
+            return True
+        self._spinner_poll_id = 0
+        return False
+
+    def _silence_spinner(self) -> None:
+        """Stop the spinner sound, if it is sounding."""
+
+        if self._sounding and self._player is not None:
+            self._player.pause()
+            log.debug("spinner: sound off")
+        self._sounding = False
 
     # --- flushing ---
 
